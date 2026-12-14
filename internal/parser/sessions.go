@@ -261,20 +261,27 @@ func normalizeModel(model string) string {
 type sessionFile struct {
 	path    string
 	project string
+	// parent is the ID of the session a subagent transcript belongs to;
+	// empty for session files.
+	parent  string
 	modTime time.Time
 	size    int64
 }
 
-// enumerateSessionFiles walks claudeDir/projects/*/ for *.jsonl and returns
-// their paths, decoded project names, and mtimes. Stat failures are skipped silently.
-func enumerateSessionFiles(claudeDir string) ([]sessionFile, error) {
+// enumerateFiles walks claudeDir/projects/*/ for *.jsonl and returns their
+// paths, decoded project names, and mtimes. Stat failures are skipped silently.
+//
+// It also returns the subagent transcripts: Claude Code writes the exchanges
+// of the subagents a session runs to projects/<project>/<session ID>/subagents/*.jsonl.
+// They are not sessions of their own: their API responses add tokens and cost
+// to the parent session.
+func enumerateFiles(claudeDir string) (sessions, subagents []sessionFile, err error) {
 	projectsDir := filepath.Join(claudeDir, "projects")
 	entries, err := os.ReadDir(projectsDir)
 	if err != nil {
-		return nil, fmt.Errorf("reading projects directory: %w", err)
+		return nil, nil, fmt.Errorf("reading projects directory: %w", err)
 	}
 
-	var files []sessionFile
 	for _, projEntry := range entries {
 		if !projEntry.IsDir() {
 			continue
@@ -291,17 +298,115 @@ func enumerateSessionFiles(claudeDir string) ([]sessionFile, error) {
 			if err != nil {
 				continue
 			}
-			files = append(files, sessionFile{path: f, project: projName, modTime: info.ModTime(), size: info.Size()})
+			sessions = append(sessions, sessionFile{path: f, project: projName, modTime: info.ModTime(), size: info.Size()})
+		}
+
+		subMatches, err := filepath.Glob(filepath.Join(projPath, "*", "subagents", "*.jsonl"))
+		if err != nil {
+			continue
+		}
+		for _, f := range subMatches {
+			info, err := os.Stat(f)
+			if err != nil {
+				continue
+			}
+			parent := filepath.Base(filepath.Dir(filepath.Dir(f)))
+			subagents = append(subagents, sessionFile{path: f, project: projName, parent: parent, modTime: info.ModTime(), size: info.Size()})
 		}
 	}
 
 	// Enumeration is the one place every discovery path passes through, so
 	// piggyback cache eviction of deleted files here.
-	summaryCache.prune(files)
-	dailyCache.prune(files)
-	hourlyCache.prune(files)
+	all := make([]sessionFile, 0, len(sessions)+len(subagents))
+	all = append(append(all, sessions...), subagents...)
+	summaryCache.prune(sessions)
+	subagentCache.prune(subagents)
+	dailyCache.prune(all)
+	hourlyCache.prune(all)
 
-	return files, nil
+	return sessions, subagents, nil
+}
+
+// subagentUsage is the token usage and cost of one subagent transcript.
+type subagentUsage struct {
+	InputTokens       int
+	OutputTokens      int
+	CacheReadTokens   int
+	CacheCreateTokens int
+	CostUSD           float64 // unrounded, each response priced at its own model
+}
+
+// subagentCache memoizes parseSubagentUsage results.
+var subagentCache = newFileCache[subagentUsage]()
+
+// parseSubagentUsage sums the API responses of a subagent transcript. Each
+// response is priced at the model that produced it, since subagents often run
+// on a different model than their parent session.
+func parseSubagentUsage(path string) (subagentUsage, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return subagentUsage{}, fmt.Errorf("opening subagent file: %w", err)
+	}
+	defer f.Close()
+
+	var responses responseLog
+	scanner := newSessionScanner(f)
+	for scanner.Scan() {
+		line := scanner.Bytes()
+		if len(line) == 0 {
+			continue
+		}
+		var entry jsonlLine
+		if err := json.Unmarshal(line, &entry); err != nil {
+			continue
+		}
+		if entry.Type == "assistant" {
+			responses.add(&entry)
+		}
+	}
+
+	var u subagentUsage
+	for _, r := range responses.entries {
+		u.InputTokens += r.Input
+		u.OutputTokens += r.Output
+		u.CacheReadTokens += r.CacheRead
+		u.CacheCreateTokens += r.CacheCreate
+		u.CostUSD += costFor(r.Model, r.Input, r.Output, r.CacheRead, r.CacheCreate, r.CacheCreate1h)
+	}
+	return u, nil
+}
+
+// subagentsByParent groups subagent transcripts by the ID of their parent session.
+func subagentsByParent(subagents []sessionFile) map[string][]sessionFile {
+	out := map[string][]sessionFile{}
+	for _, f := range subagents {
+		out[f.parent] = append(out[f.parent], f)
+	}
+	return out
+}
+
+// addSubagents adds the tokens and cost of a session's subagent transcripts
+// to its summary and recomputes the metrics derived from the totals. Subagent
+// lines are not counted as session messages.
+func addSubagents(s *SessionSummary, subagents []sessionFile) {
+	if len(subagents) == 0 {
+		return
+	}
+	cost := s.EstimatedCostUSD
+	for _, f := range subagents {
+		u, err := subagentCache.get(f, parseSubagentUsage)
+		if err != nil {
+			continue
+		}
+		s.InputTokens += u.InputTokens
+		s.OutputTokens += u.OutputTokens
+		s.CacheReadTokens += u.CacheReadTokens
+		s.CacheCreateTokens += u.CacheCreateTokens
+		cost += u.CostUSD
+	}
+	s.EstimatedCostUSD = math.Round(cost*10000) / 10000
+	s.CacheEfficiency = cacheEfficiency(s)
+	s.WasteFlags = detectWaste(s)
 }
 
 // summaryCache memoizes ParseSessionFile results. Summaries are stored by
@@ -331,8 +436,9 @@ func parseSessionFileCached(path string) (SessionSummary, error) {
 		parseSummaryByValue)
 }
 
-// parseSessionFiles parses each file and returns the non-empty summaries with project tagged.
-func parseSessionFiles(files []sessionFile) []*SessionSummary {
+// parseSessionFiles parses each file and returns the non-empty summaries with
+// project tagged and the usage of their subagent transcripts added.
+func parseSessionFiles(files []sessionFile, subagents map[string][]sessionFile) []*SessionSummary {
 	var sessions []*SessionSummary
 	for _, f := range files {
 		val, err := summaryCache.get(f, parseSummaryByValue)
@@ -341,23 +447,24 @@ func parseSessionFiles(files []sessionFile) []*SessionSummary {
 		}
 		s := val // copy out of the cache before mutating
 		s.Project = f.project
+		addSubagents(&s, subagents[strings.TrimSuffix(filepath.Base(f.path), ".jsonl")])
 		sessions = append(sessions, &s)
 	}
 	return sessions
 }
 
 func DiscoverSessions(claudeDir string) ([]*SessionSummary, error) {
-	files, err := enumerateSessionFiles(claudeDir)
+	files, subagents, err := enumerateFiles(claudeDir)
 	if err != nil {
 		return nil, err
 	}
-	return parseSessionFiles(files), nil
+	return parseSessionFiles(files, subagentsByParent(subagents)), nil
 }
 
 // DiscoverRecentSessions returns at most limit sessions, sorted by file modification time.
 // This avoids parsing all JSONL files by only parsing the most recently modified ones.
 func DiscoverRecentSessions(claudeDir string, limit int) ([]*SessionSummary, error) {
-	files, err := enumerateSessionFiles(claudeDir)
+	files, subagents, err := enumerateFiles(claudeDir)
 	if err != nil {
 		return nil, err
 	}
@@ -368,7 +475,7 @@ func DiscoverRecentSessions(claudeDir string, limit int) ([]*SessionSummary, err
 	if len(files) > limit {
 		files = files[:limit]
 	}
-	return parseSessionFiles(files), nil
+	return parseSessionFiles(files, subagentsByParent(subagents)), nil
 }
 
 // DiscoverTodaySessions returns only sessions with activity today.
@@ -504,6 +611,16 @@ func FindSessionFile(claudeDir, sessionID string) string {
 // is keyed by "YYYY-MM-DD". Both user and assistant messages contribute to
 // MessageCount on their own date. SessionCount is left at 0 (set by caller).
 func ParseSessionFileDaily(path string) (map[string]*SessionAggregate, error) {
+	return parseFileDaily(path, true)
+}
+
+// parseSubagentFileDaily is ParseSessionFileDaily for a subagent transcript:
+// its responses add tokens and cost, but its lines are not session messages.
+func parseSubagentFileDaily(path string) (map[string]*SessionAggregate, error) {
+	return parseFileDaily(path, false)
+}
+
+func parseFileDaily(path string, countMessages bool) (map[string]*SessionAggregate, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("opening session file: %w", err)
@@ -541,10 +658,12 @@ func ParseSessionFileDaily(path string) (map[string]*SessionAggregate, error) {
 			if entry.Message == nil {
 				continue
 			}
-			getBucket(date).MessageCount++
+			if countMessages {
+				getBucket(date).MessageCount++
+			}
 			responses.add(&entry)
 		case "user":
-			if entry.Message == nil {
+			if entry.Message == nil || !countMessages {
 				continue
 			}
 			getBucket(date).MessageCount++
@@ -617,12 +736,12 @@ func parseSessionFileHourly(path string) (map[string][24]int, error) {
 // active today.
 func HourlyTokensToday(claudeDir string) ([24]int, error) {
 	var hours [24]int
-	files, err := enumerateSessionFiles(claudeDir)
+	sessions, subagents, err := enumerateFiles(claudeDir)
 	if err != nil {
 		return hours, err
 	}
 	today := time.Now().Local().Format("2006-01-02")
-	for _, sf := range files {
+	for _, sf := range append(sessions, subagents...) {
 		buckets, err := hourlyCache.get(sf, parseSessionFileHourly)
 		if err != nil {
 			continue
@@ -641,9 +760,10 @@ var dailyCache = newFileCache[map[string]*SessionAggregate]()
 // DiscoverDailyAggregates walks all session files and returns aggregates
 // bucketed by message timestamp (local date). SessionCount on each entry is
 // the number of distinct session files that contributed any message on that
-// date.
+// date. Subagent transcripts add their tokens and cost to the day, and count
+// toward their parent session.
 func DiscoverDailyAggregates(claudeDir string) (map[string]SessionAggregate, error) {
-	files, err := enumerateSessionFiles(claudeDir)
+	sessions, subagents, err := enumerateFiles(claudeDir)
 	if err != nil {
 		return nil, err
 	}
@@ -654,12 +774,15 @@ func DiscoverDailyAggregates(claudeDir string) (map[string]SessionAggregate, err
 	}
 	perDay := map[string]*acc{}
 
-	for _, f := range files {
-		buckets, err := dailyCache.get(f, ParseSessionFileDaily)
+	for _, f := range append(sessions, subagents...) {
+		parse, sid := ParseSessionFileDaily, strings.TrimSuffix(filepath.Base(f.path), ".jsonl")
+		if f.parent != "" {
+			parse, sid = parseSubagentFileDaily, f.parent
+		}
+		buckets, err := dailyCache.get(f, parse)
 		if err != nil {
 			continue
 		}
-		sid := strings.TrimSuffix(filepath.Base(f.path), ".jsonl")
 		for date, b := range buckets {
 			a := perDay[date]
 			if a == nil {
