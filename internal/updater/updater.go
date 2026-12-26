@@ -125,28 +125,23 @@ func NeedsUpdate(current, latest string) bool {
 // Returns the new version string.
 func Update(rel *Release) (string, error) {
 	asset := AssetName()
-	var downloadURL string
-	for _, a := range rel.Assets {
-		if a.Name == asset {
-			downloadURL = a.BrowserDownloadURL
-			break
-		}
-	}
+	downloadURL := assetURL(rel, asset)
 	if downloadURL == "" {
 		return "", fmt.Errorf("no release asset found for %s", asset)
 	}
-
 	log.Printf("[update] Downloading %s...", asset)
 
-	client := &http.Client{Timeout: 120 * time.Second}
-	resp, err := client.Get(downloadURL)
+	tmpPath, err := downloadToTemp(downloadURL)
 	if err != nil {
-		return "", fmt.Errorf("downloading release: %w", err)
+		return "", err
 	}
-	defer resp.Body.Close()
+	defer os.Remove(tmpPath) // already gone when it was renamed into place
 
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("download returned %d", resp.StatusCode)
+	if err := verifyChecksum(rel, asset, tmpPath); err != nil {
+		return "", err
+	}
+	if err := os.Chmod(tmpPath, 0755); err != nil {
+		return "", fmt.Errorf("setting permissions: %w", err)
 	}
 
 	execPath, err := os.Executable()
@@ -157,63 +152,76 @@ func Update(rel *Release) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("resolving symlinks: %w", err)
 	}
+	if err := replaceBinary(tmpPath, execPath); err != nil {
+		return "", err
+	}
+	return rel.TagName, nil
+}
 
-	// Download to a temp file
+// assetURL returns the download URL of the named release asset, or "".
+func assetURL(rel *Release, name string) string {
+	for _, a := range rel.Assets {
+		if a.Name == name {
+			return a.BrowserDownloadURL
+		}
+	}
+	return ""
+}
+
+// downloadToTemp saves url to a temp file and returns its path. The caller
+// removes the file.
+func downloadToTemp(url string) (path string, err error) {
+	client := &http.Client{Timeout: 120 * time.Second}
+	resp, err := client.Get(url)
+	if err != nil {
+		return "", fmt.Errorf("downloading release: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("download returned %d", resp.StatusCode)
+	}
+
 	tmpFile, err := os.CreateTemp("", "claumon-update-*")
 	if err != nil {
 		return "", fmt.Errorf("creating temp file: %w", err)
 	}
-	tmpPath := tmpFile.Name()
-
 	if _, err := io.Copy(tmpFile, resp.Body); err != nil {
 		tmpFile.Close()
-		os.Remove(tmpPath)
+		os.Remove(tmpFile.Name())
 		return "", fmt.Errorf("writing binary: %w", err)
 	}
 	if err := tmpFile.Close(); err != nil {
-		os.Remove(tmpPath)
+		os.Remove(tmpFile.Name())
 		return "", fmt.Errorf("closing temp file: %w", err)
 	}
+	return tmpFile.Name(), nil
+}
 
-	if err := verifyChecksum(rel, asset, tmpPath); err != nil {
-		os.Remove(tmpPath)
-		return "", err
-	}
-
-	if err := os.Chmod(tmpPath, 0755); err != nil {
-		os.Remove(tmpPath)
-		return "", fmt.Errorf("setting permissions: %w", err)
-	}
-
-	// Try direct rename (works if same filesystem and we have write permission)
+// replaceBinary installs newPath at execPath, putting the old binary back if
+// that fails.
+func replaceBinary(newPath, execPath string) error {
 	oldPath := execPath + ".old"
 	os.Remove(oldPath)
-
 	if err := os.Rename(execPath, oldPath); err != nil {
-		os.Remove(tmpPath)
-		return "", fmt.Errorf("cannot replace binary at %s: %w", execPath, err)
+		return fmt.Errorf("cannot replace binary at %s: %w", execPath, err)
 	}
 
-	if err := os.Rename(tmpPath, execPath); err != nil {
-		// Rename across filesystems — fall back to copy
-		if copyErr := copyFile(tmpPath, execPath); copyErr != nil {
-			os.Remove(tmpPath)
+	// A rename works on the same filesystem; otherwise fall back to a copy.
+	if err := os.Rename(newPath, execPath); err != nil {
+		if copyErr := copyFile(newPath, execPath); copyErr != nil {
 			if err := os.Rename(oldPath, execPath); err != nil {
-				return "", fmt.Errorf("installing new binary: %w (the old one could not be put back and is at %s: %v)", copyErr, oldPath, err)
+				return fmt.Errorf("installing new binary: %w (the old one could not be put back and is at %s: %v)", copyErr, oldPath, err)
 			}
-			return "", fmt.Errorf("installing new binary: %w", copyErr)
+			return fmt.Errorf("installing new binary: %w", copyErr)
 		}
-		os.Remove(tmpPath)
 	}
 
-	// On macOS, remove quarantine/provenance attributes so Gatekeeper
-	// doesn't kill the new binary.
 	quarantine.Clear(execPath)
 
 	// Clean up old binary (best effort, may fail on Windows while running)
 	os.Remove(oldPath)
-
-	return rel.TagName, nil
+	return nil
 }
 
 // verifyChecksum downloads the checksums file from the release and verifies

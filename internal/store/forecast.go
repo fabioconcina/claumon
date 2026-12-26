@@ -131,48 +131,16 @@ func (s *Store) GetCompletedSessions(gauge string, before time.Time, limit int) 
 		return nil, err
 	}
 
-	beforeStr := before.UTC().Format(time.RFC3339)
-	q := fmt.Sprintf(`SELECT %s AS reset_at, MAX(%s) AS u_final
-		FROM usage_snapshots
-		WHERE %s != '' AND %s < ?
-		GROUP BY %s
-		ORDER BY %s DESC`, resetCol, pctCol, resetCol, resetCol, resetCol, resetCol)
-	if limit > 0 {
-		q += fmt.Sprintf(" LIMIT %d", limit)
-	}
-	rows, err := s.db.Query(q, beforeStr)
+	windows, err := s.completedWindows(pctCol, resetCol, before, limit)
 	if err != nil {
-		return nil, fmt.Errorf("query completed sessions: %w", err)
-	}
-	defer rows.Close()
-
-	type meta struct {
-		reset  string
-		final  float64
-		parsed time.Time
-	}
-	var metas []meta
-	for rows.Next() {
-		var m meta
-		if err := rows.Scan(&m.reset, &m.final); err != nil {
-			return nil, fmt.Errorf("scan completed session: %w", err)
-		}
-		t, err := time.Parse(time.RFC3339, m.reset)
-		if err != nil {
-			continue
-		}
-		m.parsed = t
-		metas = append(metas, m)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate completed sessions: %w", err)
+		return nil, err
 	}
 
-	out := make([]ForecastSession, 0, len(metas))
+	out := make([]ForecastSession, 0, len(windows))
 	snapQ := fmt.Sprintf(`SELECT timestamp, %s FROM usage_snapshots
 		WHERE %s = ? ORDER BY timestamp ASC`, pctCol, resetCol)
-	for _, m := range metas {
-		rows, err := s.db.Query(snapQ, m.reset)
+	for _, w := range windows {
+		rows, err := s.db.Query(snapQ, w.reset)
 		if err != nil {
 			return nil, fmt.Errorf("query session snapshots: %w", err)
 		}
@@ -184,12 +152,54 @@ func (s *Store) GetCompletedSessions(gauge string, before time.Time, limit int) 
 			continue
 		}
 		out = append(out, ForecastSession{
-			ResetAt:   m.parsed,
-			UFinal:    pctToFraction(m.final),
+			ResetAt:   w.resetAt,
+			UFinal:    pctToFraction(w.finalPct),
 			Snapshots: snaps,
 		})
 	}
 	return out, nil
+}
+
+// completedWindow is one past window: its reset_at as stored and parsed, and
+// the highest percent seen in it.
+type completedWindow struct {
+	reset    string
+	resetAt  time.Time
+	finalPct float64
+}
+
+// completedWindows lists the windows that reset before `before`, newest first.
+// Rows with an unparseable reset_at are skipped.
+func (s *Store) completedWindows(pctCol, resetCol string, before time.Time, limit int) ([]completedWindow, error) {
+	q := fmt.Sprintf(`SELECT %s AS reset_at, MAX(%s) AS u_final
+		FROM usage_snapshots
+		WHERE %s != '' AND %s < ?
+		GROUP BY %s
+		ORDER BY %s DESC`, resetCol, pctCol, resetCol, resetCol, resetCol, resetCol)
+	if limit > 0 {
+		q += fmt.Sprintf(" LIMIT %d", limit)
+	}
+	rows, err := s.db.Query(q, before.UTC().Format(time.RFC3339))
+	if err != nil {
+		return nil, fmt.Errorf("query completed sessions: %w", err)
+	}
+	defer rows.Close()
+
+	var windows []completedWindow
+	for rows.Next() {
+		var w completedWindow
+		if err := rows.Scan(&w.reset, &w.finalPct); err != nil {
+			return nil, fmt.Errorf("scan completed session: %w", err)
+		}
+		if w.resetAt, err = time.Parse(time.RFC3339, w.reset); err != nil {
+			continue
+		}
+		windows = append(windows, w)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate completed sessions: %w", err)
+	}
+	return windows, nil
 }
 
 // parseSnapshotTime parses the stored DATETIME column. SQLite returns

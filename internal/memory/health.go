@@ -249,15 +249,9 @@ func scoreConnectedness(f *MemoryFile, indexed map[string]bool) int {
 // buildIndexedSet returns the set of file paths referenced by any MEMORY.md index.
 func buildIndexedSet(files []*MemoryFile) map[string]bool {
 	indexed := make(map[string]bool)
-	for _, f := range files {
-		if f.Category != categoryIndex {
-			continue
-		}
-		dir := filepath.Dir(f.Path)
-		for _, href := range extractMarkdownLinks(f.Content) {
-			indexed[filepath.Join(dir, href)] = true
-		}
-	}
+	forEachIndexLink(files, func(_ *MemoryFile, _, target string) {
+		indexed[target] = true
+	})
 	return indexed
 }
 
@@ -272,81 +266,102 @@ func indexPaths(files []*MemoryFile) map[string]string {
 	return m
 }
 
+// buildSuggestions lists what would improve a memory file, worst problems first.
 func buildSuggestions(f *MemoryFile, body string, freshness, specificity int, indexed map[string]bool, indexPathMap map[string]string) []string {
-	var suggestions []string
+	var out []string
+	out = append(out, freshnessSuggestions(f, freshness)...)
+	out = append(out, frontmatterSuggestions(f)...)
+	out = append(out, specificitySuggestions(body, specificity)...)
+	out = append(out, indexSuggestions(f, indexed, indexPathMap)...)
+	return append(out, reasoningSuggestions(f)...)
+}
+
+// freshnessSuggestions only fires for project-type or untyped memories: the
+// other types always score 100.
+func freshnessSuggestions(f *MemoryFile, freshness int) []string {
 	base := filepath.Base(f.Path)
-
-	// --- Freshness (only relevant for project-type or untyped memories) ---
-	if freshness == 0 {
-		suggestions = append(suggestions, fmt.Sprintf("Stale (90+ days) — open %s and verify the content is still accurate, or delete it", base))
-	} else if freshness < 50 {
-		suggestions = append(suggestions, fmt.Sprintf("Getting stale — review %s to confirm it's still relevant", base))
+	switch {
+	case freshness == 0:
+		return []string{fmt.Sprintf("Stale (90+ days) — open %s and verify the content is still accurate, or delete it", base)}
+	case freshness < 50:
+		return []string{fmt.Sprintf("Getting stale — review %s to confirm it's still relevant", base)}
 	}
+	return nil
+}
 
-	// --- Structure: missing frontmatter fields ---
-	var missingFM []string
+func frontmatterSuggestions(f *MemoryFile) []string {
+	var missing []string
 	if f.FMName == "" {
-		missingFM = append(missingFM, "name: <short title>")
+		missing = append(missing, "name: <short title>")
 	}
 	if f.FMDescription == "" {
-		missingFM = append(missingFM, "description: <one-line summary>")
+		missing = append(missing, "description: <one-line summary>")
 	}
 	if f.FMType == "" {
-		missingFM = append(missingFM, "type: <user|feedback|project|reference>")
+		missing = append(missing, "type: <user|feedback|project|reference>")
 	}
-	if len(missingFM) > 0 {
-		hasFM := strings.Contains(f.Content, "---")
-		if hasFM {
-			suggestions = append(suggestions, fmt.Sprintf("Add missing frontmatter: %s", strings.Join(missingFM, ", ")))
-		} else {
-			suggestions = append(suggestions, fmt.Sprintf("Add frontmatter block to top of file: ---\\n%s\\n---", strings.Join(missingFM, "\\n")))
-		}
+	if len(missing) == 0 {
+		return nil
 	}
+	if strings.Contains(f.Content, "---") {
+		return []string{fmt.Sprintf("Add missing frontmatter: %s", strings.Join(missing, ", "))}
+	}
+	return []string{fmt.Sprintf("Add frontmatter block to top of file: ---\\n%s\\n---", strings.Join(missing, "\\n"))}
+}
 
-	// --- Specificity ---
+func specificitySuggestions(body string, specificity int) []string {
+	var out []string
+	hasAction := actionRegex.MatchString(body)
+	hasScope := scopeRegex.MatchString(body)
 	wordCount := len(tokenize(body))
-	if wordCount < 5 {
-		suggestions = append(suggestions, fmt.Sprintf("Only %d words — add enough context for Claude to act on this without guessing", wordCount))
-	} else if specificity < 50 {
-		if !actionRegex.MatchString(body) {
-			suggestions = append(suggestions, "Not clear what to do — use actionable language (always/never/prefer/avoid/use)")
+	switch {
+	case wordCount < 5:
+		out = append(out, fmt.Sprintf("Only %d words — add enough context for Claude to act on this without guessing", wordCount))
+	case specificity < 50:
+		if !hasAction {
+			out = append(out, "Not clear what to do — use actionable language (always/never/prefer/avoid/use)")
 		}
-		if !scopeRegex.MatchString(body) {
-			suggestions = append(suggestions, "Not clear when this applies — add scoping (when/if/before/after/for X projects)")
+		if !hasScope {
+			out = append(out, "Not clear when this applies — add scoping (when/if/before/after/for X projects)")
 		}
-	} else if specificity < 85 {
-		// Targeted suggestions for decent-but-not-great specificity
-		if !actionRegex.MatchString(body) {
-			suggestions = append(suggestions, "Could be more direct — add actionable language (always/never/prefer/avoid)")
-		} else if !scopeRegex.MatchString(body) {
-			suggestions = append(suggestions, "Could clarify when this applies — add scoping (when/if/before/after)")
+	case specificity < 85: // decent but not great: only the most useful hint
+		if !hasAction {
+			out = append(out, "Could be more direct — add actionable language (always/never/prefer/avoid)")
+		} else if !hasScope {
+			out = append(out, "Could clarify when this applies — add scoping (when/if/before/after)")
 		}
 	}
 	if wordCount > 200 {
-		suggestions = append(suggestions, fmt.Sprintf("Long (%d words) — consider splitting into focused files, one topic each", wordCount))
+		out = append(out, fmt.Sprintf("Long (%d words) — consider splitting into focused files, one topic each", wordCount))
 	}
+	return out
+}
 
-	// --- Connectedness ---
-	if !indexed[f.Path] {
-		if indexPath, ok := indexPathMap[f.Project]; ok {
-			indexBase := filepath.Base(indexPath)
-			suggestions = append(suggestions, fmt.Sprintf("Not linked — add `- [%s](%s)` to %s", base, base, indexBase))
-		} else {
-			suggestions = append(suggestions, fmt.Sprintf("Not indexed — create a MEMORY.md with `- [%s](%s)`", base, base))
-		}
+func indexSuggestions(f *MemoryFile, indexed map[string]bool, indexPathMap map[string]string) []string {
+	if indexed[f.Path] {
+		return nil
 	}
-
-	// --- Reasoning structure for feedback/project types ---
-	if f.FMType == "feedback" || f.FMType == "project" {
-		if !whyBlockRegex.MatchString(f.Content) {
-			suggestions = append(suggestions, "Add a **Why:** line explaining the reason — helps Claude judge edge cases")
-		}
-		if !howToApplyRegex.MatchString(f.Content) {
-			suggestions = append(suggestions, "Add a **How to apply:** line so Claude knows when this rule kicks in")
-		}
+	base := filepath.Base(f.Path)
+	if indexPath, ok := indexPathMap[f.Project]; ok {
+		return []string{fmt.Sprintf("Not linked — add `- [%s](%s)` to %s", base, base, filepath.Base(indexPath))}
 	}
+	return []string{fmt.Sprintf("Not indexed — create a MEMORY.md with `- [%s](%s)`", base, base)}
+}
 
-	return suggestions
+// reasoningSuggestions asks for the Why/How lines feedback and project
+// memories should have.
+func reasoningSuggestions(f *MemoryFile) []string {
+	if f.FMType != "feedback" && f.FMType != "project" {
+		return nil
+	}
+	var out []string
+	if !whyBlockRegex.MatchString(f.Content) {
+		out = append(out, "Add a **Why:** line explaining the reason — helps Claude judge edge cases")
+	}
+	if !howToApplyRegex.MatchString(f.Content) {
+		out = append(out, "Add a **How to apply:** line so Claude knows when this rule kicks in")
+	}
+	return out
 }
 
 func buildHealthPrompt(f *MemoryFile, suggestions []string) string {

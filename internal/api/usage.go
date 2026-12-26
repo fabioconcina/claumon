@@ -128,37 +128,15 @@ func (c *Client) FetchUsage(ctx context.Context) (*UsageResponse, error) {
 	if err != nil {
 		return nil, err
 	}
-
-	// On 401, reload credentials and retry once
 	if resp.StatusCode == http.StatusUnauthorized {
-		log.Printf("[api] Got 401, attempting credential reload...")
-		if reloadErr := c.provider.Reload(); reloadErr != nil {
-			return nil, &AuthError{StatusCode: http.StatusUnauthorized, Message: fmt.Sprintf("auth expired and credential reload failed: %v", reloadErr)}
-		}
-		newToken := c.provider.GetToken()
-		if newToken == token {
-			return nil, &AuthError{StatusCode: http.StatusUnauthorized, Message: "auth expired (credentials on disk are also expired)"}
-		}
-		resp, body, err = c.doUsageRequest(ctx, newToken)
+		resp, body, err = c.retryWithReloadedToken(ctx, token)
 		if err != nil {
 			return nil, err
 		}
-		if resp.StatusCode == http.StatusUnauthorized {
-			return nil, &AuthError{StatusCode: http.StatusUnauthorized, Message: "still unauthorized after credential reload"}
-		}
-		// Reset logOnce so we log the first successful response with new credentials
-		c.logOnce = sync.Once{}
 	}
 
 	if resp.StatusCode == http.StatusTooManyRequests {
-		var retryAfter time.Duration
-		if s := resp.Header.Get("Retry-After"); s != "" {
-			var secs int
-			if _, err := fmt.Sscan(s, &secs); err == nil && secs > 0 {
-				retryAfter = time.Duration(secs) * time.Second
-			}
-		}
-		return nil, &RateLimitError{RetryAfter: retryAfter}
+		return nil, &RateLimitError{RetryAfter: parseRetryAfter(resp.Header.Get("Retry-After"))}
 	}
 
 	if resp.StatusCode != http.StatusOK {
@@ -176,6 +154,40 @@ func (c *Client) FetchUsage(ctx context.Context) (*UsageResponse, error) {
 	}
 
 	return mapUsageResponse(raw, body), nil
+}
+
+// retryWithReloadedToken reloads the credentials after a 401 and repeats the
+// request once. It returns an AuthError when there is no newer token or the API
+// rejects that one too.
+func (c *Client) retryWithReloadedToken(ctx context.Context, rejected string) (*http.Response, []byte, error) {
+	log.Printf("[api] Got 401, attempting credential reload...")
+	if err := c.provider.Reload(); err != nil {
+		return nil, nil, &AuthError{StatusCode: http.StatusUnauthorized, Message: fmt.Sprintf("auth expired and credential reload failed: %v", err)}
+	}
+	token := c.provider.GetToken()
+	if token == rejected {
+		return nil, nil, &AuthError{StatusCode: http.StatusUnauthorized, Message: "auth expired (credentials on disk are also expired)"}
+	}
+	resp, body, err := c.doUsageRequest(ctx, token)
+	if err != nil {
+		return nil, nil, err
+	}
+	if resp.StatusCode == http.StatusUnauthorized {
+		return nil, nil, &AuthError{StatusCode: http.StatusUnauthorized, Message: "still unauthorized after credential reload"}
+	}
+	// Reset logOnce so we log the first successful response with new credentials
+	c.logOnce = sync.Once{}
+	return resp, body, nil
+}
+
+// parseRetryAfter reads a Retry-After header given in seconds. Anything else
+// counts as absent (0).
+func parseRetryAfter(header string) time.Duration {
+	var secs int
+	if _, err := fmt.Sscan(header, &secs); err != nil || secs <= 0 {
+		return 0
+	}
+	return time.Duration(secs) * time.Second
 }
 
 func (c *Client) doUsageRequest(ctx context.Context, token string) (*http.Response, []byte, error) {

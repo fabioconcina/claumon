@@ -67,22 +67,15 @@ func BuildGraph(files []*MemoryFile) *GraphData {
 
 	// Index-link edges: MEMORY.md -> referenced files
 	knownPaths := pathIndex(files)
-	for _, f := range files {
-		if f.Category != categoryIndex {
-			continue
+	forEachIndexLink(files, func(index *MemoryFile, _, target string) {
+		if knownPaths[target] {
+			data.Edges = append(data.Edges, GraphEdge{
+				Source: index.Path,
+				Target: target,
+				Type:   "index-link",
+			})
 		}
-		dir := filepath.Dir(f.Path)
-		for _, href := range extractMarkdownLinks(f.Content) {
-			target := filepath.Join(dir, href)
-			if knownPaths[target] {
-				data.Edges = append(data.Edges, GraphEdge{
-					Source: f.Path,
-					Target: target,
-					Type:   "index-link",
-				})
-			}
-		}
-	}
+	})
 
 	// Build groups
 	groupCounts := make(map[string]int)

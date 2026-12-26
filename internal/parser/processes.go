@@ -44,41 +44,44 @@ func DiscoverPIDFiles(claudeDir string) []PIDInfo {
 			continue
 		}
 
-		data, err := os.ReadFile(filepath.Join(sessionsDir, e.Name()))
-		if err != nil {
+		info, ok := readPIDFile(filepath.Join(sessionsDir, e.Name()))
+		if !ok || !isProcessRunning(info.PID) {
 			continue
 		}
-
-		var info PIDInfo
-		if err := json.Unmarshal(data, &info); err != nil {
-			continue
-		}
-
-		// Verify PID matches filename (filename is {PID}.json)
-		namePID, err := strconv.Atoi(strings.TrimSuffix(e.Name(), ".json"))
-		if err != nil || namePID != info.PID {
-			continue
-		}
-
-		if !isProcessRunning(info.PID) {
-			continue
-		}
-
-		// Enrich with session title/project from JSONL
-		if info.SessionID != "" {
-			if path := FindSessionFile(claudeDir, info.SessionID); path != "" {
-				if s, err := parseSessionFileCached(path); err == nil {
-					info.Title = s.Title
-				}
-				// Extract project name from path: .../projects/{encoded-name}/session.jsonl
-				projDir := filepath.Base(filepath.Dir(path))
-				info.Project = memory.DecodePath(projDir)
-			}
-		}
-
+		addSessionInfo(claudeDir, &info)
 		results = append(results, info)
 	}
 	return results
+}
+
+// readPIDFile reads a {PID}.json file. ok is false when it can't be parsed or
+// names another PID than its file name.
+func readPIDFile(path string) (info PIDInfo, ok bool) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return PIDInfo{}, false
+	}
+	if err := json.Unmarshal(data, &info); err != nil {
+		return PIDInfo{}, false
+	}
+	namePID, err := strconv.Atoi(strings.TrimSuffix(filepath.Base(path), ".json"))
+	return info, err == nil && namePID == info.PID
+}
+
+// addSessionInfo fills in the title and project from the session's JSONL.
+func addSessionInfo(claudeDir string, info *PIDInfo) {
+	if info.SessionID == "" {
+		return
+	}
+	path := FindSessionFile(claudeDir, info.SessionID)
+	if path == "" {
+		return
+	}
+	if s, err := parseSessionFileCached(path); err == nil {
+		info.Title = s.Title
+	}
+	// The path is .../projects/{encoded-name}/session.jsonl
+	info.Project = memory.DecodePath(filepath.Base(filepath.Dir(path)))
 }
 
 // BuildProcessMap returns a map from session ID to ProcessStatus for all running sessions.

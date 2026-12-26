@@ -121,71 +121,84 @@ func ParseSessionFile(path string) (*SessionSummary, error) {
 	}
 	defer f.Close()
 
-	summary := &SessionSummary{
-		ID: sessionIDFromPath(path),
+	b := summaryBuilder{summary: &SessionSummary{ID: sessionIDFromPath(path)}}
+	// A read error doesn't fail the session: everything before it is valid.
+	_ = forEachEntry(f, b.add)
+	return b.finish(), nil
+}
+
+// summaryBuilder accumulates a session's entries into its summary.
+type summaryBuilder struct {
+	summary      *SessionSummary
+	firstUserMsg string
+	responses    responseLog
+}
+
+func (b *summaryBuilder) add(entry *jsonlLine) {
+	s := b.summary
+	if ts := entry.Timestamp; !ts.IsZero() {
+		if s.StartTime.IsZero() || ts.Before(s.StartTime) {
+			s.StartTime = ts
+		}
+		if ts.After(s.LastActivity) {
+			s.LastActivity = ts
+		}
+	}
+	if s.CWD == "" {
+		s.CWD = entry.CWD
 	}
 
-	var firstUserMsg string
-	var responses responseLog
-
-	// A read error doesn't fail the session: everything before it is valid.
-	_ = forEachEntry(f, func(entry *jsonlLine) {
-		ts := entry.Timestamp
-		if !ts.IsZero() {
-			if summary.StartTime.IsZero() || ts.Before(summary.StartTime) {
-				summary.StartTime = ts
-			}
-			if ts.After(summary.LastActivity) {
-				summary.LastActivity = ts
-			}
+	switch entry.Type {
+	case "ai-title":
+		if entry.Title != "" {
+			s.Title = entry.Title
 		}
-
-		if entry.CWD != "" && summary.CWD == "" {
-			summary.CWD = entry.CWD
+	case "assistant":
+		b.addAssistant(entry)
+	case "user":
+		s.MessageCount++
+		if b.firstUserMsg == "" && entry.Message != nil {
+			b.firstUserMsg = extractText(entry.Message.Content)
 		}
+	}
+}
 
-		switch entry.Type {
-		case "ai-title":
-			if entry.Title != "" {
-				summary.Title = entry.Title
-			}
-		case "assistant":
-			if entry.Message != nil {
-				summary.MessageCount++
-				if entry.Message.Model != "" {
-					summary.Model = entry.Message.Model
-				}
-				if u := entry.Message.Usage; u != nil {
-					responses.add(entry)
-					summary.ContextLength = u.InputTokens + u.CacheReadInputTokens + u.CacheCreationInputTokens
-				}
-				if !summary.HasFileEdits && hasFileEditTool(entry.Message.Content) {
-					summary.HasFileEdits = true
-				}
-			}
-		case "user":
-			summary.MessageCount++
-			if firstUserMsg == "" && entry.Message != nil {
-				firstUserMsg = extractText(entry.Message.Content)
-			}
-		}
-	})
+func (b *summaryBuilder) addAssistant(entry *jsonlLine) {
+	if entry.Message == nil {
+		return
+	}
+	s := b.summary
+	s.MessageCount++
+	if entry.Message.Model != "" {
+		s.Model = entry.Message.Model
+	}
+	if u := entry.Message.Usage; u != nil {
+		b.responses.add(entry)
+		s.ContextLength = u.InputTokens + u.CacheReadInputTokens + u.CacheCreationInputTokens
+	}
+	if !s.HasFileEdits {
+		s.HasFileEdits = hasFileEditTool(entry.Message.Content)
+	}
+}
 
-	total := responses.total()
-	summary.InputTokens = total.InputTokens
-	summary.OutputTokens = total.OutputTokens
-	summary.CacheReadTokens = total.CacheReadTokens
-	summary.CacheCreateTokens = total.CacheCreateTokens
-	summary.EstimatedCostUSD = roundCost(total.CostUSD)
+// finish fills in the totals and the metrics derived from them.
+func (b *summaryBuilder) finish() *SessionSummary {
+	s := b.summary
+	total := b.responses.total()
+	s.InputTokens = total.InputTokens
+	s.OutputTokens = total.OutputTokens
+	s.CacheReadTokens = total.CacheReadTokens
+	s.CacheCreateTokens = total.CacheCreateTokens
+	s.EstimatedCostUSD = roundCost(total.CostUSD)
 
 	// Fallback title: first user message, stripped of XML tags, truncated
-	if summary.Title == "" && firstUserMsg != "" {
-		summary.Title = truncate(stripXMLTags(firstUserMsg), 80)
+	if s.Title == "" && b.firstUserMsg != "" {
+		s.Title = truncate(stripXMLTags(b.firstUserMsg), 80)
 	}
 
-	summary.CacheEfficiency = cacheEfficiency(summary)
-	summary.WasteFlags = detectWaste(summary)
-	return summary, nil
+	s.CacheEfficiency = cacheEfficiency(s)
+	s.WasteFlags = detectWaste(s)
+	return s
 }
 
 // SetPricingTable sets the shared pricing table used for cost estimation.
@@ -457,73 +470,84 @@ func ParseSessionDetail(path string) ([]SessionMessage, error) {
 
 	var messages []SessionMessage
 	err = forEachEntry(f, func(entry *jsonlLine) {
+		if entry.Message == nil {
+			return
+		}
 		switch entry.Type {
 		case "user":
-			if entry.Message == nil {
-				return
-			}
-			// Attach tool_results to the matching tool_use on the most
-			// recent preceding assistant message, and drop this user entry
-			// if it only carried tool_results (no user-visible text).
-			if results := extractToolResults(entry.Message.Content); len(results) > 0 {
-				for i := len(messages) - 1; i >= 0; i-- {
-					if messages[i].Role != "assistant" {
-						continue
-					}
-					for j := range messages[i].ToolCalls {
-						if r, ok := results[messages[i].ToolCalls[j].ID]; ok {
-							messages[i].ToolCalls[j].Result = r.Text
-							messages[i].ToolCalls[j].IsError = r.IsError
-						}
-					}
-					break
-				}
-			}
-			if hasOnlyToolResults(entry.Message.Content) {
-				return
-			}
-			msg := SessionMessage{
-				Type:      "user",
-				Timestamp: entry.Timestamp,
-				Role:      "user",
-				Text:      extractText(entry.Message.Content),
-			}
-			if msg.Text != "" {
+			attachToolResults(messages, extractToolResults(entry.Message.Content))
+			if msg, ok := userMessage(entry); ok {
 				messages = append(messages, msg)
 			}
-
 		case "assistant":
-			if entry.Message == nil {
-				return
+			if msg, ok := assistantMessage(entry); ok {
+				messages = append(messages, msg)
 			}
-			msg := SessionMessage{
-				Type:      "assistant",
-				Timestamp: entry.Timestamp,
-				Role:      "assistant",
-				Model:     entry.Message.Model,
-			}
-			if entry.Message.Usage != nil {
-				msg.TokensIn = entry.Message.Usage.InputTokens
-				msg.TokensOut = entry.Message.Usage.OutputTokens
-				msg.CacheRead = entry.Message.Usage.CacheReadInputTokens
-				msg.CacheCreate = entry.Message.Usage.CacheCreationInputTokens
-			}
-			msg.Text = extractText(entry.Message.Content)
-			msg.ToolCalls = extractToolCalls(entry.Message.Content)
-			msg.Thinking = extractThinking(entry.Message.Content)
-			// Skip empty assistant messages (e.g. thinking-only with no
-			// visible content — Claude Code persists only the signature,
-			// not the thinking text).
-			if msg.Text == "" && len(msg.ToolCalls) == 0 && msg.Thinking == "" {
-				return
-			}
-			messages = append(messages, msg)
 		}
 	})
 	if err != nil {
 		return nil, fmt.Errorf("scanning session detail: %w", err)
 	}
 	return messages, nil
+}
+
+// attachToolResults pairs tool results with the tool calls of the most recent
+// assistant message.
+func attachToolResults(messages []SessionMessage, results map[string]toolResult) {
+	if len(results) == 0 {
+		return
+	}
+	for i := len(messages) - 1; i >= 0; i-- {
+		if messages[i].Role != "assistant" {
+			continue
+		}
+		calls := messages[i].ToolCalls
+		for j := range calls {
+			if r, ok := results[calls[j].ID]; ok {
+				calls[j].Result = r.Text
+				calls[j].IsError = r.IsError
+			}
+		}
+		return
+	}
+}
+
+// userMessage converts a user entry. ok is false when it has no user-visible
+// text, e.g. because it only carries tool results.
+func userMessage(entry *jsonlLine) (msg SessionMessage, ok bool) {
+	if hasOnlyToolResults(entry.Message.Content) {
+		return SessionMessage{}, false
+	}
+	msg = SessionMessage{
+		Type:      "user",
+		Timestamp: entry.Timestamp,
+		Role:      "user",
+		Text:      extractText(entry.Message.Content),
+	}
+	return msg, msg.Text != ""
+}
+
+// assistantMessage converts an assistant entry. ok is false when there is
+// nothing to show, e.g. thinking-only entries: Claude Code persists only the
+// signature, not the thinking text.
+func assistantMessage(entry *jsonlLine) (msg SessionMessage, ok bool) {
+	m := entry.Message
+	msg = SessionMessage{
+		Type:      "assistant",
+		Timestamp: entry.Timestamp,
+		Role:      "assistant",
+		Model:     m.Model,
+		Text:      extractText(m.Content),
+		ToolCalls: extractToolCalls(m.Content),
+		Thinking:  extractThinking(m.Content),
+	}
+	if u := m.Usage; u != nil {
+		msg.TokensIn = u.InputTokens
+		msg.TokensOut = u.OutputTokens
+		msg.CacheRead = u.CacheReadInputTokens
+		msg.CacheCreate = u.CacheCreationInputTokens
+	}
+	return msg, msg.Text != "" || len(msg.ToolCalls) > 0 || msg.Thinking != ""
 }
 
 // FindSessionFile finds the JSONL file for a session ID.

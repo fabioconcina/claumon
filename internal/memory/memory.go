@@ -150,52 +150,58 @@ func TrashFile(claudeDir, path string) (string, error) {
 		return "", fmt.Errorf("listing memory files: %w", err)
 	}
 	for _, f := range files {
-		if f.Path == path {
-			if f.Category != categoryMemory {
-				return "", fmt.Errorf("refusing to delete protected %s file: %s", f.Category, path)
-			}
-
-			id := newTrashID()
-			recordDir := filepath.Join(trashRoot(claudeDir), id)
-			if err := os.MkdirAll(recordDir, 0700); err != nil {
-				return "", fmt.Errorf("creating trash entry: %w", err)
-			}
-
-			indexPath := filepath.Join(filepath.Dir(path), "MEMORY.md")
-			removedLines, prunedIndex, indexMode := planIndexPrune(indexPath, filepath.Base(path))
-			record := trashRecord{
-				ID:                id,
-				OriginalPath:      path,
-				DeletedAt:         time.Now().UTC().Format(time.RFC3339Nano),
-				IndexPath:         indexPath,
-				RemovedIndexLines: removedLines,
-			}
-			metadata, err := json.MarshalIndent(record, "", "  ")
-			if err != nil {
-				_ = os.RemoveAll(recordDir)
-				return "", fmt.Errorf("encoding trash entry: %w", err)
-			}
-			if err := os.WriteFile(filepath.Join(recordDir, "record.json"), metadata, 0600); err != nil {
-				_ = os.RemoveAll(recordDir)
-				return "", fmt.Errorf("writing trash entry: %w", err)
-			}
-
-			trashedPath := filepath.Join(recordDir, "memory.md")
-			if err := os.Rename(path, trashedPath); err != nil {
-				_ = os.RemoveAll(recordDir)
-				return "", fmt.Errorf("moving memory to trash: %w", err)
-			}
-			// Best effort: if the index cannot be rewritten, the memory itself is
-			// still safely recoverable from trash.
-			if prunedIndex != nil {
-				if err := os.WriteFile(indexPath, prunedIndex, indexMode); err != nil {
-					log.Printf("[memory] Could not remove the trashed memory from its index: %v", err)
-				}
-			}
-			return id, nil
+		if f.Path != path {
+			continue
 		}
+		if f.Category != categoryMemory {
+			return "", fmt.Errorf("refusing to delete protected %s file: %s", f.Category, path)
+		}
+		return moveToTrash(claudeDir, path)
 	}
 	return "", fmt.Errorf("not a known memory file: %s", path)
+}
+
+// moveToTrash creates a trash entry for the memory file at path, moves the file
+// into it, and drops the file's lines from the project's MEMORY.md.
+func moveToTrash(claudeDir, path string) (id string, err error) {
+	id = newTrashID()
+	recordDir := filepath.Join(trashRoot(claudeDir), id)
+	if err := os.MkdirAll(recordDir, 0700); err != nil {
+		return "", fmt.Errorf("creating trash entry: %w", err)
+	}
+	defer func() {
+		if err != nil {
+			_ = os.RemoveAll(recordDir)
+		}
+	}()
+
+	indexPath := filepath.Join(filepath.Dir(path), "MEMORY.md")
+	removedLines, prunedIndex, indexMode := planIndexPrune(indexPath, filepath.Base(path))
+	metadata, err := json.MarshalIndent(trashRecord{
+		ID:                id,
+		OriginalPath:      path,
+		DeletedAt:         time.Now().UTC().Format(time.RFC3339Nano),
+		IndexPath:         indexPath,
+		RemovedIndexLines: removedLines,
+	}, "", "  ")
+	if err != nil {
+		return "", fmt.Errorf("encoding trash entry: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(recordDir, "record.json"), metadata, 0600); err != nil {
+		return "", fmt.Errorf("writing trash entry: %w", err)
+	}
+	if err := os.Rename(path, filepath.Join(recordDir, "memory.md")); err != nil {
+		return "", fmt.Errorf("moving memory to trash: %w", err)
+	}
+
+	// Best effort: if the index cannot be rewritten, the memory itself is
+	// still safely recoverable from trash.
+	if prunedIndex != nil {
+		if err := os.WriteFile(indexPath, prunedIndex, indexMode); err != nil {
+			log.Printf("[memory] Could not remove the trashed memory from its index: %v", err)
+		}
+	}
+	return id, nil
 }
 
 // RestoreFile restores a file previously moved by TrashFile. Trash IDs are

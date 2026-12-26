@@ -2,7 +2,9 @@ package memory
 
 import (
 	"fmt"
+	"maps"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -68,44 +70,7 @@ func FindConsolidation(files []*MemoryFile) *ConsolidationReport {
 		return report
 	}
 
-	// Pre-compute bigram sets and entity sets for each candidate
-	bigramSets := make([]map[string]bool, len(candidates))
-	entitySets := make([]map[string]bool, len(candidates))
-	for i, f := range candidates {
-		_, _, _, body := parseFrontmatter(f.Content)
-		words := tokenize(body)
-		bigramSets[i] = bigrams(words)
-
-		entities := extractEntities(f.Content)
-		entitySets[i] = make(map[string]bool, len(entities))
-		for _, e := range entities {
-			entitySets[i][e] = true
-		}
-	}
-
-	// Score all cross-project pairs
-	var pairs []scoredPair
-	for i := 0; i < len(candidates); i++ {
-		for j := i + 1; j < len(candidates); j++ {
-			if candidates[i].Project == candidates[j].Project {
-				continue
-			}
-			score, sharedWords, sharedEntities := scorePair(
-				candidates[i], candidates[j],
-				bigramSets[i], bigramSets[j],
-				entitySets[i], entitySets[j],
-			)
-			if score >= similarityThreshold {
-				pairs = append(pairs, scoredPair{
-					idxA: i, idxB: j,
-					score:          score,
-					sharedWords:    sharedWords,
-					sharedEntities: sharedEntities,
-				})
-			}
-		}
-	}
-
+	pairs := similarPairs(candidates)
 	if len(pairs) == 0 {
 		return report
 	}
@@ -132,6 +97,45 @@ func FindConsolidation(files []*MemoryFile) *ConsolidationReport {
 
 	report.Groups = groups
 	return report
+}
+
+// similarPairs scores every cross-project pair and returns those at or above
+// similarityThreshold.
+func similarPairs(candidates []*MemoryFile) []scoredPair {
+	// Pre-compute bigram sets and entity sets for each candidate
+	bigramSets := make([]map[string]bool, len(candidates))
+	entitySets := make([]map[string]bool, len(candidates))
+	for i, f := range candidates {
+		_, _, _, body := parseFrontmatter(f.Content)
+		bigramSets[i] = bigrams(tokenize(body))
+		entitySets[i] = make(map[string]bool)
+		for _, e := range extractEntities(f.Content) {
+			entitySets[i][e] = true
+		}
+	}
+
+	var pairs []scoredPair
+	for i := range candidates {
+		for j := i + 1; j < len(candidates); j++ {
+			if candidates[i].Project == candidates[j].Project {
+				continue
+			}
+			score, sharedWords, sharedEntities := scorePair(
+				candidates[i], candidates[j],
+				bigramSets[i], bigramSets[j],
+				entitySets[i], entitySets[j],
+			)
+			if score >= similarityThreshold {
+				pairs = append(pairs, scoredPair{
+					idxA: i, idxB: j,
+					score:          score,
+					sharedWords:    sharedWords,
+					sharedEntities: sharedEntities,
+				})
+			}
+		}
+	}
+	return pairs
 }
 
 func scorePair(a, b *MemoryFile, bigramsA, bigramsB, entitiesA, entitiesB map[string]bool) (float64, []string, []string) {
@@ -206,96 +210,78 @@ func jaccard(a, b map[string]bool) float64 {
 	return float64(intersection) / float64(union)
 }
 
+// unionFind tracks which items belong to the same cluster.
+type unionFind map[int]int
+
+func (u unionFind) find(x int) int {
+	parent, ok := u[x]
+	if !ok || parent == x {
+		u[x] = x
+		return x
+	}
+	u[x] = u.find(parent)
+	return u[x]
+}
+
+func (u unionFind) union(x, y int) {
+	u[u.find(x)] = u.find(y)
+}
+
+// cluster is a set of candidates linked by similar pairs.
+type cluster struct {
+	members  map[int]bool
+	keywords map[string]bool
+	maxScore float64
+}
+
+func (c *cluster) add(p scoredPair) {
+	c.members[p.idxA] = true
+	c.members[p.idxB] = true
+	c.maxScore = max(c.maxScore, p.score)
+	for _, w := range p.sharedWords {
+		c.keywords[w] = true
+	}
+	for _, e := range p.sharedEntities {
+		c.keywords[e] = true
+	}
+}
+
+func (c *cluster) group(candidates []*MemoryFile) ConsolidationGroup {
+	files := make([]*MemoryFile, 0, len(c.members))
+	for _, idx := range slices.Sorted(maps.Keys(c.members)) {
+		files = append(files, candidates[idx])
+	}
+	keywords := slices.Sorted(maps.Keys(c.keywords))
+	if keywords == nil {
+		keywords = []string{} // JSON: empty list, not null
+	}
+	return ConsolidationGroup{
+		Files:          files,
+		MaxScore:       c.maxScore,
+		SharedKeywords: keywords[:min(len(keywords), 15)],
+	}
+}
+
 // clusterPairs groups scored pairs using union-find single-linkage clustering.
 func clusterPairs(pairs []scoredPair, candidates []*MemoryFile) []ConsolidationGroup {
-	parent := make(map[int]int)
-	var find func(int) int
-	find = func(x int) int {
-		if _, ok := parent[x]; !ok {
-			parent[x] = x
-		}
-		if parent[x] != x {
-			parent[x] = find(parent[x])
-		}
-		return parent[x]
-	}
-	union := func(x, y int) {
-		px, py := find(x), find(y)
-		if px != py {
-			parent[px] = py
-		}
-	}
-
-	// Track max score and shared keywords per group
-	type groupMeta struct {
-		maxScore       float64
-		sharedKeywords map[string]bool
-	}
-
-	// Union all pairs
+	links := unionFind{}
 	for _, p := range pairs {
-		union(p.idxA, p.idxB)
+		links.union(p.idxA, p.idxB)
 	}
 
-	// Collect members per root and accumulate metadata
-	members := make(map[int][]int)
-	meta := make(map[int]*groupMeta)
+	clusters := make(map[int]*cluster)
 	for _, p := range pairs {
-		root := find(p.idxA)
-		if meta[root] == nil {
-			meta[root] = &groupMeta{sharedKeywords: make(map[string]bool)}
+		root := links.find(p.idxA)
+		if clusters[root] == nil {
+			clusters[root] = &cluster{members: map[int]bool{}, keywords: map[string]bool{}}
 		}
-		if p.score > meta[root].maxScore {
-			meta[root].maxScore = p.score
-		}
-		for _, w := range p.sharedWords {
-			meta[root].sharedKeywords[w] = true
-		}
-		for _, e := range p.sharedEntities {
-			meta[root].sharedKeywords[e] = true
-		}
+		clusters[root].add(p)
 	}
 
-	// Collect unique members per root
-	memberSet := make(map[int]map[int]bool)
-	for _, p := range pairs {
-		root := find(p.idxA)
-		if memberSet[root] == nil {
-			memberSet[root] = make(map[int]bool)
-		}
-		memberSet[root][p.idxA] = true
-		memberSet[root][p.idxB] = true
+	groups := make([]ConsolidationGroup, 0, len(clusters))
+	for _, c := range clusters {
+		groups = append(groups, c.group(candidates))
 	}
-	for root, set := range memberSet {
-		for idx := range set {
-			members[root] = append(members[root], idx)
-		}
-		sort.Ints(members[root])
-	}
-
-	var groups []ConsolidationGroup
-	for root, idxs := range members {
-		var files []*MemoryFile
-		for _, idx := range idxs {
-			files = append(files, candidates[idx])
-		}
-
-		keywords := make([]string, 0, len(meta[root].sharedKeywords))
-		for k := range meta[root].sharedKeywords {
-			keywords = append(keywords, k)
-		}
-		sort.Strings(keywords)
-		if len(keywords) > 15 {
-			keywords = keywords[:15]
-		}
-
-		groups = append(groups, ConsolidationGroup{
-			Files:          files,
-			MaxScore:       meta[root].maxScore,
-			SharedKeywords: keywords,
-		})
-	}
-
 	return groups
 }
 

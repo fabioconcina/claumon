@@ -103,66 +103,86 @@ func RunSegmented(strats []Strategy, folds []Fold, opt Options) []StrategyResult
 	opt = opt.withDefaults()
 	medU, medDt := thresholds(folds, opt)
 
-	// accs[strategy][segment]
-	accs := make([]map[string]*acc, len(strats))
+	accs := make([]segAccs, len(strats))
 	for i := range accs {
-		accs[i] = make(map[string]*acc, len(segOrder))
-		for _, s := range segOrder {
-			accs[i][s] = &acc{}
-		}
+		accs[i] = segAccs{}
 	}
-
 	for _, fold := range folds {
-		states := make([]any, len(strats))
-		for i, s := range strats {
-			states[i] = s.Train(fold.Train, opt.Config)
-		}
-		for _, test := range fold.Test {
-			engage := segAbandoned
-			if test.UFinal >= medU {
-				engage = segEngaged
-			}
-			for _, pt := range samplePoints(test, opt) {
-				horizon := segNear
-				if test.Reset.Sub(pt.now).Hours() >= medDt {
-					horizon = segFar
-				}
-				for i, s := range strats {
-					p, ok := s.Predict(states[i], pt.history, pt.uNow, pt.now, test.Reset, opt.Config)
-					if !ok {
-						continue
-					}
-					accs[i][segOverall].add(p, test.UFinal)
-					accs[i][engage].add(p, test.UFinal)
-					accs[i][horizon].add(p, test.UFinal)
-				}
-			}
-		}
+		scoreFold(accs, strats, fold, medU, medDt, opt)
 	}
 
 	// climatology CRPS per segment is the skill reference.
-	climCRPS := make(map[string]float64)
+	climatology := segAccs{}
 	for i, s := range strats {
 		if s.Name() == "climatology" {
-			for _, seg := range segOrder {
-				climCRPS[seg] = accs[i][seg].metrics(s.Name()).CRPS
-			}
+			climatology = accs[i]
 		}
 	}
 
 	out := make([]StrategyResult, len(strats))
 	for i, s := range strats {
-		res := StrategyResult{Strategy: s.Name(), BySeg: make(map[string]Metrics, len(segOrder))}
-		for _, seg := range segOrder {
-			m := accs[i][seg].metrics(s.Name())
-			if c := climCRPS[seg]; c > 0 {
-				m.CRPSSkill = 1 - m.CRPS/c
-			}
-			res.BySeg[seg] = m
-		}
-		out[i] = res
+		out[i] = accs[i].result(s.Name(), climatology)
 	}
 	return out
+}
+
+// segAccs accumulates one strategy's scores per segment.
+type segAccs map[string]*acc
+
+func (a segAccs) add(seg string, p Predictive, y float64) {
+	if a[seg] == nil {
+		a[seg] = &acc{}
+	}
+	a[seg].add(p, y)
+}
+
+func (a segAccs) metrics(seg, strategy string) Metrics {
+	if a[seg] == nil {
+		return Metrics{Strategy: strategy}
+	}
+	return a[seg].metrics(strategy)
+}
+
+func (a segAccs) result(strategy string, climatology segAccs) StrategyResult {
+	res := StrategyResult{Strategy: strategy, BySeg: make(map[string]Metrics, len(segOrder))}
+	for _, seg := range segOrder {
+		m := a.metrics(seg, strategy)
+		if c := climatology.metrics(seg, "").CRPS; c > 0 {
+			m.CRPSSkill = 1 - m.CRPS/c
+		}
+		res.BySeg[seg] = m
+	}
+	return res
+}
+
+// scoreFold trains every strategy on the fold's training sessions and scores
+// it on the test sessions. accs is parallel to strats.
+func scoreFold(accs []segAccs, strats []Strategy, fold Fold, medU, medDt float64, opt Options) {
+	states := make([]any, len(strats))
+	for i, s := range strats {
+		states[i] = s.Train(fold.Train, opt.Config)
+	}
+	for _, test := range fold.Test {
+		engage := segAbandoned
+		if test.UFinal >= medU {
+			engage = segEngaged
+		}
+		for _, pt := range samplePoints(test, opt) {
+			horizon := segNear
+			if test.Reset.Sub(pt.now).Hours() >= medDt {
+				horizon = segFar
+			}
+			for i, s := range strats {
+				p, ok := s.Predict(states[i], pt.history, pt.uNow, pt.now, test.Reset, opt.Config)
+				if !ok {
+					continue
+				}
+				for _, seg := range []string{segOverall, engage, horizon} {
+					accs[i].add(seg, p, test.UFinal)
+				}
+			}
+		}
+	}
 }
 
 // thresholds computes the median final-utilization (engagement split) and the

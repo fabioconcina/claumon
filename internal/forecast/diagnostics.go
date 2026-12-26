@@ -56,149 +56,159 @@ func Score(sessions []Session, prior Prior, cal Calibration, cfg Config, forecas
 	}
 	threshold := thresholdPct / 100
 
-	d := Diagnostics{ModelVersion: ModelVersion, BarTauSq: cal.BarTauSq}
-	var (
-		coveredF      int
-		sumAbsErr     float64
-		sumErr        float64
-		sumE2         float64
-		sumPredVar    float64
-		sumEffRateVar float64
-		sumTauPostSq  float64
-		etaErrors     []float64 // minutes
-		etaSignedErr  []float64
-		etaCovered    int
-		etaCoverable  int
-	)
-
-	// 4 horizon bins, log-ish
-	bins := []HorizonBin{
+	t := scoreTally{bins: []HorizonBin{ // 4 horizon bins, log-ish
 		{HoursLow: 0, HoursHigh: 0.5},
 		{HoursLow: 0.5, HoursHigh: 1.5},
 		{HoursLow: 1.5, HoursHigh: 3.5},
 		{HoursLow: 3.5, HoursHigh: math.Inf(1)},
-	}
-	binCovered := make([]int, len(bins))
+	}}
+	t.binCovered = make([]int, len(t.bins))
 
 	for _, s := range sessions {
 		if len(s.Snapshots) < 3 || s.DurationHours <= 0 {
 			continue
 		}
-		d.NSessions++
-
-		tStart := s.Snapshots[0].Time
+		t.sessions++
 
 		// Did this session actually cross the threshold? If so, when?
-		actualCrossH, crossed := firstCrossing(s.Snapshots, threshold, tStart)
+		tCross, crossed := firstCrossing(s.Snapshots, threshold)
 
 		for _, p := range replaySession(s, prior, cfg, forecastsPerSession, minHorizon) {
-			tf, uAtTf, post, deltaH := p.at, p.u, p.post, p.deltaH
-
-			rateVar := EffectiveRateVar(post.TauPostSq, cal.BarTauSq)
-			fc := ProjectForecast(uAtTf, post.RHat, rateVar, cal.SigmaSessionSq, deltaH)
-
-			// F coverage + error
-			d.NReplays++
-			errPct := (fc.F - s.UFinal) * 100
-			sumErr += errPct
-			sumAbsErr += math.Abs(errPct)
-			// Track e^2 (in fraction units) and the model's variance for the
-			// underspread ratio. SigmaF is the unclipped sqrt of the sum of
-			// rate-uncertainty and path-noise terms; squaring it gives the
-			// model variance the CI was built from.
-			eFrac := fc.F - s.UFinal
-			sumE2 += eFrac * eFrac
-			sumPredVar += fc.SigmaF * fc.SigmaF
-			sumEffRateVar += rateVar
-			sumTauPostSq += post.TauPostSq
-			covered := s.UFinal >= fc.Lower-1e-9 && s.UFinal <= fc.Upper+1e-9
-			if covered {
-				coveredF++
-			}
-			for i, b := range bins {
-				if deltaH >= b.HoursLow && deltaH < b.HoursHigh {
-					bins[i].N++
-					if covered {
-						binCovered[i]++
-					}
-					break
-				}
-			}
-
-			// ETA scoring: only when the threshold was actually crossed AFTER tf
-			if !crossed {
-				continue
-			}
-			tCrossH := tStart.Add(time.Duration(actualCrossH * float64(time.Hour)))
-			if !tCrossH.After(tf) {
-				continue // already crossed at this replay point — no ETA to score
-			}
-			eta := EstimateETA(tf, s.Reset, uAtTf, post, cal, threshold, cfg)
-			if eta == nil || eta.Median == nil {
-				continue
-			}
-			d.NETAFinite++
-			errMin := eta.Median.Sub(tCrossH).Minutes()
-			etaSignedErr = append(etaSignedErr, errMin)
-			etaErrors = append(etaErrors, math.Abs(errMin))
-			if eta.Lower != nil && eta.Upper != nil {
-				etaCoverable++
-				if !tCrossH.Before(*eta.Lower) && !tCrossH.After(*eta.Upper) {
-					etaCovered++
-				}
+			t.addForecast(p, s.UFinal, cal)
+			// Score the ETA only when the crossing was still ahead.
+			if crossed && tCross.After(p.at) {
+				t.addETA(EstimateETA(p.at, s.Reset, p.u, p.post, cal, threshold, cfg), tCross)
 			}
 		}
 	}
 
-	if d.NReplays > 0 {
-		n := float64(d.NReplays)
-		d.CoverageF80 = float64(coveredF) / n
-		d.MAEFpct = sumAbsErr / n
-		d.BiasFpct = sumErr / n
-		d.MeanE2 = sumE2 / n
-		d.MeanPredVar = sumPredVar / n
-		if d.MeanPredVar > 0 {
-			d.UnderspreadX = d.MeanE2 / d.MeanPredVar
-		}
-		d.MeanEffRateVar = sumEffRateVar / n
-		d.MeanTauPostSq = sumTauPostSq / n
-	}
-	if d.NETAFinite > 0 {
-		d.MAEEtaMin = mean(etaErrors)
-		d.BiasEtaMin = mean(etaSignedErr)
-	}
-	if etaCoverable > 0 {
-		d.CoverageEta80 = float64(etaCovered) / float64(etaCoverable)
-		d.NETACovered = etaCoverable
-	}
-
-	for i := range bins {
-		if bins[i].N > 0 {
-			bins[i].CoverageF80 = float64(binCovered[i]) / float64(bins[i].N)
-		}
-	}
-	d.HorizonBins = bins
+	d := t.diagnostics()
+	d.BarTauSq = cal.BarTauSq
 	return d
 }
 
-// firstCrossing returns the hours-since-tStart at which the snapshot series
-// first reaches threshold (linear interpolation between adjacent snapshots).
-func firstCrossing(snaps []Snapshot, threshold float64, tStart time.Time) (float64, bool) {
-	for i := 0; i < len(snaps); i++ {
-		if snaps[i].U >= threshold {
-			if i == 0 {
-				return 0, true
+// scoreTally accumulates the errors of replayed forecasts.
+type scoreTally struct {
+	sessions, replays int
+	covered           int
+	sumAbsErr, sumErr float64 // percentage points
+	sumE2             float64 // fraction units
+	sumPredVar        float64
+	sumEffRateVar     float64
+	sumTauPostSq      float64
+
+	bins       []HorizonBin
+	binCovered []int
+
+	etaErrors    []float64 // signed, minutes
+	etaCoverable int       // ETAs with both bounds finite
+	etaCovered   int
+}
+
+// addForecast scores the utilization forecast of one replay point.
+func (t *scoreTally) addForecast(p replayPoint, uFinal float64, cal Calibration) {
+	rateVar := EffectiveRateVar(p.post.TauPostSq, cal.BarTauSq)
+	fc := ProjectForecast(p.u, p.post.RHat, rateVar, cal.SigmaSessionSq, p.deltaH)
+
+	t.replays++
+	e := fc.F - uFinal
+	t.sumErr += e * 100
+	t.sumAbsErr += math.Abs(e * 100)
+	// Track e^2 (in fraction units) and the model's variance for the
+	// underspread ratio. SigmaF is the unclipped sqrt of the sum of
+	// rate-uncertainty and path-noise terms; squaring it gives the
+	// model variance the CI was built from.
+	t.sumE2 += e * e
+	t.sumPredVar += fc.SigmaF * fc.SigmaF
+	t.sumEffRateVar += rateVar
+	t.sumTauPostSq += p.post.TauPostSq
+
+	covered := uFinal >= fc.Lower-1e-9 && uFinal <= fc.Upper+1e-9
+	if covered {
+		t.covered++
+	}
+	for i, b := range t.bins {
+		if p.deltaH >= b.HoursLow && p.deltaH < b.HoursHigh {
+			t.bins[i].N++
+			if covered {
+				t.binCovered[i]++
 			}
-			a, b := snaps[i-1], snaps[i]
-			if b.U == a.U {
-				return b.Time.Sub(tStart).Hours(), true
-			}
-			frac := (threshold - a.U) / (b.U - a.U)
-			tCross := a.Time.Add(time.Duration(frac * float64(b.Time.Sub(a.Time))))
-			return tCross.Sub(tStart).Hours(), true
+			break
 		}
 	}
-	return 0, false
+}
+
+// addETA scores one ETA against the actual crossing time. ETAs without a
+// median (threshold judged unreachable) are not scorable.
+func (t *scoreTally) addETA(eta *ETA, tCross time.Time) {
+	if eta == nil || eta.Median == nil {
+		return
+	}
+	t.etaErrors = append(t.etaErrors, eta.Median.Sub(tCross).Minutes())
+	if eta.Lower != nil && eta.Upper != nil {
+		t.etaCoverable++
+		if !tCross.Before(*eta.Lower) && !tCross.After(*eta.Upper) {
+			t.etaCovered++
+		}
+	}
+}
+
+func (t *scoreTally) diagnostics() Diagnostics {
+	d := Diagnostics{
+		ModelVersion: ModelVersion,
+		NSessions:    t.sessions,
+		NReplays:     t.replays,
+		NETAFinite:   len(t.etaErrors),
+		NETACovered:  t.etaCoverable,
+		HorizonBins:  t.bins,
+	}
+	if t.replays > 0 {
+		n := float64(t.replays)
+		d.CoverageF80 = float64(t.covered) / n
+		d.MAEFpct = t.sumAbsErr / n
+		d.BiasFpct = t.sumErr / n
+		d.MeanE2 = t.sumE2 / n
+		d.MeanPredVar = t.sumPredVar / n
+		if d.MeanPredVar > 0 {
+			d.UnderspreadX = d.MeanE2 / d.MeanPredVar
+		}
+		d.MeanEffRateVar = t.sumEffRateVar / n
+		d.MeanTauPostSq = t.sumTauPostSq / n
+	}
+	if len(t.etaErrors) > 0 {
+		abs := make([]float64, len(t.etaErrors))
+		for i, e := range t.etaErrors {
+			abs[i] = math.Abs(e)
+		}
+		d.MAEEtaMin = mean(abs)
+		d.BiasEtaMin = mean(t.etaErrors)
+	}
+	if t.etaCoverable > 0 {
+		d.CoverageEta80 = float64(t.etaCovered) / float64(t.etaCoverable)
+	}
+	for i := range d.HorizonBins {
+		if n := d.HorizonBins[i].N; n > 0 {
+			d.HorizonBins[i].CoverageF80 = float64(t.binCovered[i]) / float64(n)
+		}
+	}
+	return d
+}
+
+// firstCrossing returns the time at which the snapshot series first reaches
+// threshold (linear interpolation between adjacent snapshots).
+func firstCrossing(snaps []Snapshot, threshold float64) (time.Time, bool) {
+	for i, b := range snaps {
+		if b.U < threshold {
+			continue
+		}
+		if i == 0 {
+			return b.Time, true
+		}
+		a := snaps[i-1] // below threshold, so b.U > a.U
+		frac := (threshold - a.U) / (b.U - a.U)
+		return a.Time.Add(time.Duration(frac * float64(b.Time.Sub(a.Time)))), true
+	}
+	return time.Time{}, false
 }
 
 // Report formats the diagnostics for terminal display.

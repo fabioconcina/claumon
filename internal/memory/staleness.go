@@ -44,6 +44,20 @@ func extractMarkdownLinks(content string) []string {
 	return links
 }
 
+// forEachIndexLink calls fn for every .md link in the MEMORY.md indexes, with
+// the index, the link as written, and the path it points to.
+func forEachIndexLink(files []*MemoryFile, fn func(index *MemoryFile, href, target string)) {
+	for _, f := range files {
+		if f.Category != categoryIndex {
+			continue
+		}
+		dir := filepath.Dir(f.Path)
+		for _, href := range extractMarkdownLinks(f.Content) {
+			fn(f, href, filepath.Join(dir, href))
+		}
+	}
+}
+
 // CheckStaleness analyzes memory files for broken links, orphaned files, and index mismatches.
 func CheckStaleness(files []*MemoryFile) *StalenessReport {
 	report := &StalenessReport{
@@ -63,30 +77,23 @@ func CheckStaleness(files []*MemoryFile) *StalenessReport {
 func checkBrokenLinks(files []*MemoryFile) []StalenessAlert {
 	knownPaths := pathIndex(files)
 	var alerts []StalenessAlert
-	for _, f := range files {
-		if f.Category != categoryIndex {
-			continue
+	forEachIndexLink(files, func(index *MemoryFile, href, target string) {
+		if knownPaths[target] {
+			return
 		}
-		dir := filepath.Dir(f.Path)
-		for _, href := range extractMarkdownLinks(f.Content) {
-			target := filepath.Join(dir, href)
-			if knownPaths[target] {
-				continue
-			}
-			// Double-check filesystem in case file exists but wasn't discovered
-			if _, err := os.Stat(target); err == nil {
-				continue
-			}
-			alerts = append(alerts, StalenessAlert{
-				Type:       "broken-link",
-				Severity:   "error",
-				Project:    f.Project,
-				FilePath:   f.Path,
-				TargetPath: target,
-				Message:    fmt.Sprintf("MEMORY.md links to \"%s\" which does not exist", href),
-			})
+		// Double-check filesystem in case file exists but wasn't discovered
+		if _, err := os.Stat(target); err == nil {
+			return
 		}
-	}
+		alerts = append(alerts, StalenessAlert{
+			Type:       "broken-link",
+			Severity:   "error",
+			Project:    index.Project,
+			FilePath:   index.Path,
+			TargetPath: target,
+			Message:    fmt.Sprintf("MEMORY.md links to \"%s\" which does not exist", href),
+		})
+	})
 	return alerts
 }
 

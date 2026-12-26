@@ -204,42 +204,8 @@ func (s *Service) SampleFor(gauge GaugeKind, resetAt string, uNowPct float64, no
 	applyTerminalCI(&fc, mc.Terminal)
 	eta := summarizeETA(now, mc)
 
-	// Subsample trajectories with a uniform stride. Histogram (CrossingsH)
-	// uses the full sample.
-	traj := mc.Trajectories
-	if maxTraj > 0 && len(traj) > maxTraj {
-		stride := len(traj) / maxTraj
-		if stride < 1 {
-			stride = 1
-		}
-		sub := make([][]float64, 0, maxTraj)
-		for i := 0; i < len(traj); i += stride {
-			sub = append(sub, traj[i])
-			if len(sub) >= maxTraj {
-				break
-			}
-		}
-		traj = sub
-	}
-
-	// Subsample the time dimension too: long horizons (weekly) have ~600 steps
-	// at 5-min resolution which explodes the payload. Stride is chosen so the
-	// returned paths are uniformly spaced and the reported StepHours stays a
-	// clean integer multiple of the MC step. The frontend places each point j
-	// at tNow + j*effStep, so we don't keep a final unaligned point.
-	effStep := mc.StepHours
-	if maxSteps > 0 && len(traj) > 0 && len(traj[0]) > maxSteps+1 {
-		origLen := len(traj[0])
-		stride := (origLen - 1 + maxSteps - 1) / maxSteps // ceil((N-1)/M)
-		for i, p := range traj {
-			down := make([]float64, 0, maxSteps+1)
-			for j := 0; j < origLen; j += stride {
-				down = append(down, p[j])
-			}
-			traj[i] = down
-		}
-		effStep = mc.StepHours * float64(stride)
-	}
+	// Histogram (CrossingsH) uses the full sample; only the drawn paths are thinned.
+	traj, stride := thinSteps(thinPaths(mc.Trajectories, maxTraj), maxSteps)
 
 	obs := make([]ObservedPoint, 0, len(snaps))
 	for _, sn := range snaps {
@@ -259,7 +225,7 @@ func (s *Service) SampleFor(gauge GaugeKind, resetAt string, uNowPct float64, no
 		CILo:         fc.Lower,
 		CIHi:         fc.Upper,
 		ThresholdPct: thresholdPct,
-		StepHours:    effStep,
+		StepHours:    mc.StepHours * float64(stride),
 		Observed:     obs,
 		Trajectories: traj,
 		CrossingsH:   mc.CrossingsH,
@@ -268,6 +234,43 @@ func (s *Service) SampleFor(gauge GaugeKind, resetAt string, uNowPct float64, no
 		ETA:          etaToPayload(thresholdPct, eta),
 	}
 	return out, true
+}
+
+// thinPaths returns at most maxPaths of the paths, uniformly strided.
+// maxPaths <= 0 means no limit.
+func thinPaths(paths [][]float64, maxPaths int) [][]float64 {
+	if maxPaths <= 0 || len(paths) <= maxPaths {
+		return paths
+	}
+	stride := len(paths) / maxPaths
+	out := make([][]float64, maxPaths)
+	for i := range out {
+		out[i] = paths[i*stride]
+	}
+	return out
+}
+
+// thinSteps shortens equally long paths to about maxSteps steps (<= 0 means no
+// limit) and returns the stride used: long horizons (weekly) have ~600 steps
+// at 5-min resolution, which explodes the payload. The returned points are
+// uniformly spaced, so the effective step stays a clean integer multiple of
+// the MC step. The frontend places point j at tNow + j*step, so a final
+// unaligned point is dropped.
+func thinSteps(paths [][]float64, maxSteps int) ([][]float64, int) {
+	if maxSteps <= 0 || len(paths) == 0 || len(paths[0]) <= maxSteps+1 {
+		return paths, 1
+	}
+	steps := len(paths[0]) - 1
+	stride := (steps + maxSteps - 1) / maxSteps // ceil(steps/maxSteps)
+	out := make([][]float64, len(paths))
+	for i, p := range paths {
+		thinned := make([]float64, 0, maxSteps+1)
+		for j := 0; j <= steps; j += stride {
+			thinned = append(thinned, p[j])
+		}
+		out[i] = thinned
+	}
+	return out, stride
 }
 
 func pctSliceToFraction(pcts []float64) []float64 {

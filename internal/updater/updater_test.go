@@ -3,6 +3,7 @@ package updater
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -137,6 +138,48 @@ func TestVerifyChecksum(t *testing.T) {
 			}
 			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 				t.Fatalf("verifyChecksum() = %v, want error containing %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestReplaceBinary(t *testing.T) {
+	write := func(t *testing.T, path, content string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(content), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tests := []struct {
+		name     string
+		download bool // whether the new binary exists
+		want     string
+		wantErr  bool
+	}{
+		{"installs the new binary", true, "new", false},
+		{"puts the old binary back on failure", false, "old", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			exe, download := filepath.Join(dir, "claumon"), filepath.Join(dir, "download")
+			write(t, exe, "old")
+			if tt.download {
+				write(t, download, "new")
+			}
+
+			if err := replaceBinary(download, exe); (err != nil) != tt.wantErr {
+				t.Fatalf("replaceBinary() error = %v, wantErr %v", err, tt.wantErr)
+			}
+			got, err := os.ReadFile(exe)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != tt.want {
+				t.Errorf("binary = %q, want %q", got, tt.want)
+			}
+			if _, err := os.Stat(exe + ".old"); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("backup left behind (stat error %v)", err)
 			}
 		})
 	}

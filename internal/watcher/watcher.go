@@ -108,43 +108,7 @@ func (w *Watcher) Start(ctx context.Context) error {
 			if !ok {
 				return nil
 			}
-			// Remove/Rename matter too: moving a memory file to trash renames it
-			// out of its memory dir, and dashboards must hear about deletions.
-			if event.Op&(fsnotify.Write|fsnotify.Create|fsnotify.Remove|fsnotify.Rename) == 0 {
-				continue
-			}
-
-			// The recoverable-deletion trash lives under claudeDir; churn inside
-			// it is bookkeeping, not a memory change, and watching its record
-			// dirs would leak one watch per deletion until pruning.
-			if w.inTrash(event.Name) {
-				continue
-			}
-
-			// If a new directory is created under projects, start watching it.
-			// This is handled immediately (not debounced) so we register the
-			// watch before more files land inside it.
-			if event.Op&fsnotify.Create != 0 {
-				if info, err := os.Stat(event.Name); err == nil && info.IsDir() {
-					w.watch(event.Name)
-					// Also watch memory subdir if created
-					memDir := filepath.Join(event.Name, "memory")
-					if _, err := os.Stat(memDir); err == nil {
-						w.watch(memDir)
-					}
-					// Scan for session files that arrived before watch was registered
-					if dirEntries, err := os.ReadDir(event.Name); err == nil {
-						for _, de := range dirEntries {
-							if !de.IsDir() {
-								deb.trigger(filepath.Join(event.Name, de.Name()))
-							}
-						}
-					}
-					continue
-				}
-			}
-
-			deb.trigger(event.Name)
+			w.handleEvent(event, deb)
 
 		case path := <-fire:
 			w.classifyAndDispatch(path)
@@ -154,6 +118,54 @@ func (w *Watcher) Start(ctx context.Context) error {
 				return nil
 			}
 			log.Printf("[watcher] error: %v", err)
+		}
+	}
+}
+
+// handleEvent queues the changed path for dispatch, and starts watching new
+// directories.
+func (w *Watcher) handleEvent(event fsnotify.Event, deb *debouncer) {
+	// Remove/Rename matter too: moving a memory file to trash renames it
+	// out of its memory dir, and dashboards must hear about deletions.
+	if event.Op&(fsnotify.Write|fsnotify.Create|fsnotify.Remove|fsnotify.Rename) == 0 {
+		return
+	}
+
+	// The recoverable-deletion trash lives under claudeDir; churn inside
+	// it is bookkeeping, not a memory change, and watching its record
+	// dirs would leak one watch per deletion until pruning.
+	if w.inTrash(event.Name) {
+		return
+	}
+
+	// If a new directory is created under projects, start watching it.
+	// This is handled immediately (not debounced) so we register the
+	// watch before more files land inside it.
+	if event.Op&fsnotify.Create != 0 {
+		if info, err := os.Stat(event.Name); err == nil && info.IsDir() {
+			w.watchNewDir(event.Name, deb)
+			return
+		}
+	}
+
+	deb.trigger(event.Name)
+}
+
+// watchNewDir watches dir and its memory subdir, and queues the files that
+// arrived before the watch was registered.
+func (w *Watcher) watchNewDir(dir string, deb *debouncer) {
+	w.watch(dir)
+	memDir := filepath.Join(dir, "memory")
+	if _, err := os.Stat(memDir); err == nil {
+		w.watch(memDir)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if !e.IsDir() {
+			deb.trigger(filepath.Join(dir, e.Name()))
 		}
 	}
 }
@@ -210,8 +222,8 @@ func (d *debouncer) trigger(key string) {
 
 	e.timer = time.AfterFunc(delay, func() {
 		d.mu.Lock()
-		// Only fire if this entry is still the current one for key; a trigger
-		// that arrived after this timer was scheduled will have replaced it.
+		// The key may have been re-armed since under a new entry; only this
+		// timer's own entry is done.
 		if cur, ok := d.timers[key]; ok && cur == e {
 			delete(d.timers, key)
 		}

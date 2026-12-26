@@ -39,12 +39,7 @@ func (b *SSEBroker) Run(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
-			b.mu.Lock()
-			for ch := range b.clients {
-				close(ch)
-				delete(b.clients, ch)
-			}
-			b.mu.Unlock()
+			b.closeAll()
 			return
 
 		case ch := <-b.register:
@@ -68,6 +63,16 @@ func (b *SSEBroker) Run(ctx context.Context) {
 		case <-pingTicker.C:
 			b.fanOut(SSEEvent{Event: "ping", Data: `{"time":"` + time.Now().Format(time.RFC3339) + `"}`})
 		}
+	}
+}
+
+// closeAll disconnects every client.
+func (b *SSEBroker) closeAll() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for ch := range b.clients {
+		close(ch)
+		delete(b.clients, ch)
 	}
 }
 

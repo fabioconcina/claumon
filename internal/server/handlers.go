@@ -399,14 +399,8 @@ func (h *Handlers) HandleForecastSample(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, unavailable)
 		return
 	}
-	gaugeStr := r.URL.Query().Get("gauge")
-	var gauge forecast.GaugeKind
-	switch gaugeStr {
-	case "session":
-		gauge = forecast.GaugeSession
-	case "weekly":
-		gauge = forecast.GaugeWeekly
-	default:
+	gauge := forecast.GaugeKind(r.URL.Query().Get("gauge"))
+	if gauge != forecast.GaugeSession && gauge != forecast.GaugeWeekly {
 		writeJSONError(w, "gauge must be session or weekly", http.StatusBadRequest)
 		return
 	}
@@ -419,19 +413,9 @@ func (h *Handlers) HandleForecastSample(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	var resetAt string
-	var uNowPct float64
-	if gauge == forecast.GaugeSession {
-		resetAt, _ = data["session_reset_at"].(string)
-		if v, ok := data["session_pct"].(float64); ok {
-			uNowPct = v
-		}
-	} else {
-		resetAt, _ = data["weekly_reset_at"].(string)
-		if v, ok := data["weekly_pct"].(float64); ok {
-			uNowPct = v
-		}
-	}
+	// The usage payload keys each gauge's fields by its name.
+	resetAt, _ := data[string(gauge)+"_reset_at"].(string)
+	uNowPct, _ := data[string(gauge)+"_pct"].(float64)
 	if resetAt == "" {
 		writeJSON(w, unavailable)
 		return
