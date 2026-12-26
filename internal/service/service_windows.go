@@ -2,6 +2,7 @@ package service
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -80,7 +81,7 @@ func Restart() error {
 
 	path := vbsPath()
 	if _, err := os.Stat(path); err != nil {
-		return fmt.Errorf("startup script not found — is the service installed?")
+		return errors.New("startup script not found — is the service installed?")
 	}
 
 	// Re-read the VBS to find the exe path and clear MotW

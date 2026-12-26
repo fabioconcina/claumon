@@ -52,7 +52,7 @@ func TestSubagentTranscriptsAddToTotals(t *testing.T) {
 	// and noon is the same day in UTC for DiscoverTodaySessions.
 	now := time.Now()
 	at := time.Date(now.Year(), now.Month(), now.Day(), 12, 0, 0, 0, time.Local)
-	date := at.Format("2006-01-02")
+	date := at.Format(time.DateOnly)
 
 	session, subagent := subagentFixture(at)
 	claude := t.TempDir()

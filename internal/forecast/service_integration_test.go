@@ -82,7 +82,7 @@ func TestWeeklyPlateauForecastDoesNotCollapse(t *testing.T) {
 	}
 	insert := func(ts time.Time, pct float64, resetAt time.Time) {
 		if _, err := stmt.Exec(
-			ts.UTC().Format("2006-01-02 15:04:05"), pct,
+			ts.UTC().Format(time.DateTime), pct,
 			store.NormalizeResetAt(resetAt.UTC().Format(time.RFC3339))); err != nil {
 			t.Fatalf("insert snapshot: %v", err)
 		}

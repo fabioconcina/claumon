@@ -62,7 +62,7 @@ func TestParseSessionFileDailyDedupesResponses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	date := time.Date(2026, 3, 20, 10, 0, 0, 0, time.UTC).Local().Format("2006-01-02")
+	date := time.Date(2026, 3, 20, 10, 0, 0, 0, time.UTC).Local().Format(time.DateOnly)
 	b := buckets[date]
 	if b == nil {
 		t.Fatalf("no bucket for %s: %v", date, buckets)
@@ -121,7 +121,7 @@ func TestCacheWritesPricedByLifetime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	date := time.Date(2026, 11, 10, 10, 0, 0, 0, time.UTC).Local().Format("2006-01-02")
+	date := time.Date(2026, 11, 10, 10, 0, 0, 0, time.UTC).Local().Format(time.DateOnly)
 	if b := buckets[date]; b == nil || math.Abs(b.CostUSD-want) > 1e-9 {
 		t.Errorf("daily bucket = %+v, want cost %v", b, want)
 	}

@@ -96,7 +96,7 @@ func ScoreHealth(files []*MemoryFile) *HealthReport {
 
 	for _, f := range files {
 		// Only score individual memory files (not CLAUDE.md, rules, or MEMORY.md indexes)
-		if f.Category != "memory-file" {
+		if f.Category != categoryMemory {
 			continue
 		}
 
@@ -250,7 +250,7 @@ func scoreConnectedness(f *MemoryFile, indexed map[string]bool) int {
 func buildIndexedSet(files []*MemoryFile) map[string]bool {
 	indexed := make(map[string]bool)
 	for _, f := range files {
-		if f.Category != "auto-memory" {
+		if f.Category != categoryIndex {
 			continue
 		}
 		dir := filepath.Dir(f.Path)
@@ -265,7 +265,7 @@ func buildIndexedSet(files []*MemoryFile) map[string]bool {
 func indexPaths(files []*MemoryFile) map[string]string {
 	m := make(map[string]string)
 	for _, f := range files {
-		if f.Category == "auto-memory" {
+		if f.Category == categoryIndex {
 			m[f.Project] = f.Path
 		}
 	}

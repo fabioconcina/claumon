@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -96,7 +97,7 @@ func Restart() error {
 		return err
 	}
 	if _, err := os.Stat(path); os.IsNotExist(err) {
-		return fmt.Errorf("service not installed — run 'claumon service install' first")
+		return errors.New("service not installed — run 'claumon service install' first")
 	}
 	if err := exec.Command("systemctl", "--user", "restart", linuxServiceName).Run(); err != nil {
 		return fmt.Errorf("restarting service: %w", err)

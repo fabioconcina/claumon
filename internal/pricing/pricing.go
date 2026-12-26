@@ -3,6 +3,7 @@ package pricing
 import (
 	"embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -208,7 +209,7 @@ func fetchRemote() (map[string]ModelPricing, error) {
 	}
 
 	if len(pf.Models) == 0 {
-		return nil, fmt.Errorf("empty pricing data")
+		return nil, errors.New("empty pricing data")
 	}
 
 	return pf.Models, nil
@@ -216,7 +217,7 @@ func fetchRemote() (map[string]ModelPricing, error) {
 
 func saveCache(models map[string]ModelPricing) {
 	pf := pricingFile{
-		Updated: time.Now().Format("2006-01-02"),
+		Updated: time.Now().Format(time.DateOnly),
 		Models:  models,
 	}
 	data, err := json.MarshalIndent(pf, "", "  ")

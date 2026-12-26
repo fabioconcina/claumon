@@ -133,18 +133,18 @@ func (c *Client) FetchUsage(ctx context.Context) (*UsageResponse, error) {
 	if resp.StatusCode == http.StatusUnauthorized {
 		log.Printf("[api] Got 401, attempting credential reload...")
 		if reloadErr := c.provider.Reload(); reloadErr != nil {
-			return nil, &AuthError{StatusCode: 401, Message: fmt.Sprintf("auth expired and credential reload failed: %v", reloadErr)}
+			return nil, &AuthError{StatusCode: http.StatusUnauthorized, Message: fmt.Sprintf("auth expired and credential reload failed: %v", reloadErr)}
 		}
 		newToken := c.provider.GetToken()
 		if newToken == token {
-			return nil, &AuthError{StatusCode: 401, Message: "auth expired (credentials on disk are also expired)"}
+			return nil, &AuthError{StatusCode: http.StatusUnauthorized, Message: "auth expired (credentials on disk are also expired)"}
 		}
 		resp, body, err = c.doUsageRequest(ctx, newToken)
 		if err != nil {
 			return nil, err
 		}
 		if resp.StatusCode == http.StatusUnauthorized {
-			return nil, &AuthError{StatusCode: 401, Message: "still unauthorized after credential reload"}
+			return nil, &AuthError{StatusCode: http.StatusUnauthorized, Message: "still unauthorized after credential reload"}
 		}
 		// Reset logOnce so we log the first successful response with new credentials
 		c.logOnce = sync.Once{}
@@ -179,7 +179,7 @@ func (c *Client) FetchUsage(ctx context.Context) (*UsageResponse, error) {
 }
 
 func (c *Client) doUsageRequest(ctx context.Context, token string) (*http.Response, []byte, error) {
-	req, err := http.NewRequestWithContext(ctx, "GET", usageURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, usageURL, nil)
 	if err != nil {
 		return nil, nil, fmt.Errorf("creating request: %w", err)
 	}

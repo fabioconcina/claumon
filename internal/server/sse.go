@@ -93,7 +93,7 @@ func (b *SSEBroker) Send(event SSEEvent) {
 
 // SendJSON marshals payload and broadcasts it as an SSE event. Marshal failures
 // are logged — callers broadcasting transient updates can't recover meaningfully.
-func (b *SSEBroker) SendJSON(event string, payload interface{}) {
+func (b *SSEBroker) SendJSON(event string, payload any) {
 	data, err := json.Marshal(payload)
 	if err != nil {
 		log.Printf("[sse] marshal %s event: %v", event, err)

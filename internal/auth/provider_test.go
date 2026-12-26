@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -45,7 +46,7 @@ func TestNewProvider_NoCredentials(t *testing.T) {
 	// No credentials file — disable OS credential store fallback
 	old := osCredentialLoader
 	osCredentialLoader = func() ([]byte, error) {
-		return nil, fmt.Errorf("no OS credential store in test")
+		return nil, errors.New("no OS credential store in test")
 	}
 	defer func() { osCredentialLoader = old }()
 

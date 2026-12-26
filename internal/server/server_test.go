@@ -65,7 +65,7 @@ func TestHandleInfo(t *testing.T) {
 		t.Fatalf("status = %d, want 200", w.Code)
 	}
 
-	var result map[string]interface{}
+	var result map[string]any
 	json.NewDecoder(w.Body).Decode(&result)
 
 	if result["subscription_type"] != "pro" {
@@ -93,7 +93,7 @@ func TestHandleUsageEmpty(t *testing.T) {
 		t.Fatalf("status = %d, want 200", w.Code)
 	}
 
-	var result map[string]interface{}
+	var result map[string]any
 	json.NewDecoder(w.Body).Decode(&result)
 	if result["available"] != false {
 		t.Errorf("expected available=false when no usage data")
@@ -102,7 +102,7 @@ func TestHandleUsageEmpty(t *testing.T) {
 
 func TestHandleUsageWithData(t *testing.T) {
 	srv, _ := setupTestServer(t)
-	srv.Handlers.SetLatestUsage(map[string]interface{}{
+	srv.Handlers.SetLatestUsage(map[string]any{
 		"session_pct": 42.5,
 		"weekly_pct":  10.0,
 	})
@@ -111,7 +111,7 @@ func TestHandleUsageWithData(t *testing.T) {
 	w := httptest.NewRecorder()
 	srv.Mux.ServeHTTP(w, req)
 
-	var result map[string]interface{}
+	var result map[string]any
 	json.NewDecoder(w.Body).Decode(&result)
 	if result["session_pct"] != 42.5 {
 		t.Errorf("session_pct = %v, want 42.5", result["session_pct"])
@@ -123,15 +123,15 @@ func TestHandleUsageWithData(t *testing.T) {
 func TestReplaceLatestUsageIsNotAPoll(t *testing.T) {
 	srv, _ := setupTestServer(t)
 	srv.Handlers.SetPollError("boom")
-	srv.Handlers.ReplaceLatestUsage(map[string]interface{}{
+	srv.Handlers.ReplaceLatestUsage(map[string]any{
 		"session_pct": 20.0,
-		"forecast":    map[string]interface{}{"session": map[string]interface{}{}},
+		"forecast":    map[string]any{"session": map[string]any{}},
 	})
 
-	get := func(path string) map[string]interface{} {
+	get := func(path string) map[string]any {
 		w := httptest.NewRecorder()
 		srv.Mux.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
-		var result map[string]interface{}
+		var result map[string]any
 		json.NewDecoder(w.Body).Decode(&result)
 		return result
 	}
@@ -153,7 +153,7 @@ func TestReplaceLatestUsageIsNotAPoll(t *testing.T) {
 func TestHandleForecastSampleAtLimit(t *testing.T) {
 	srv, _ := setupTestServer(t)
 	srv.Handlers.Forecast = forecast.NewService(emptyForecastStore{}, forecast.DefaultConfig())
-	srv.Handlers.SetLatestUsage(map[string]interface{}{
+	srv.Handlers.SetLatestUsage(map[string]any{
 		"session_pct":      100.0,
 		"session_reset_at": time.Now().Add(2 * time.Hour).Format(time.RFC3339),
 	})
@@ -165,7 +165,7 @@ func TestHandleForecastSampleAtLimit(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", w.Code)
 	}
-	var result map[string]interface{}
+	var result map[string]any
 	json.NewDecoder(w.Body).Decode(&result)
 	if result["available"] != false {
 		t.Errorf("available = %v, want false at 100%%", result["available"])
@@ -179,7 +179,7 @@ func TestHandleHistory(t *testing.T) {
 	srv, st := setupTestServer(t)
 
 	st.UpsertDailyAggregate(store.DailyAggregate{
-		Date:         time.Now().UTC().AddDate(0, 0, -1).Format("2006-01-02"),
+		Date:         time.Now().UTC().AddDate(0, 0, -1).Format(time.DateOnly),
 		InputTokens:  1000,
 		OutputTokens: 500,
 		CostUSD:      0.05,
@@ -255,7 +255,7 @@ func TestHandleMemoriesStaleness(t *testing.T) {
 		t.Fatalf("status = %d, want 200", w.Code)
 	}
 
-	var result map[string]interface{}
+	var result map[string]any
 	json.NewDecoder(w.Body).Decode(&result)
 	if result["alerts"] == nil {
 		t.Error("expected alerts field in staleness response")
@@ -397,7 +397,7 @@ func TestTrashAndRestoreMemoryRoutes(t *testing.T) {
 	if trashRecorder.Code != http.StatusOK {
 		t.Fatalf("trash list status = %d, want 200: %s", trashRecorder.Code, trashRecorder.Body.String())
 	}
-	var trashList []map[string]interface{}
+	var trashList []map[string]any
 	if err := json.NewDecoder(trashRecorder.Body).Decode(&trashList); err != nil {
 		t.Fatal(err)
 	}

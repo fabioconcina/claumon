@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -127,7 +128,7 @@ func Restart() error {
 		return err
 	}
 	if _, err := os.Stat(path); os.IsNotExist(err) {
-		return fmt.Errorf("service not installed — run 'claumon service install' first")
+		return errors.New("service not installed — run 'claumon service install' first")
 	}
 
 	// Read the plist to find the binary path and clear provenance before restart

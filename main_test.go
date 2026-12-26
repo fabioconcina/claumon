@@ -61,7 +61,7 @@ func TestRefreshForecastAfterStartupRefit(t *testing.T) {
 	forecastAvailable := func() bool {
 		w := httptest.NewRecorder()
 		handlers.HandleForecast(w, httptest.NewRequest("GET", "/api/forecast", nil))
-		var res map[string]interface{}
+		var res map[string]any
 		json.NewDecoder(w.Body).Decode(&res)
 		return res["available"] == true
 	}

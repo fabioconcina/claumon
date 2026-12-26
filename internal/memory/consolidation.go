@@ -59,7 +59,7 @@ func FindConsolidation(files []*MemoryFile) *ConsolidationReport {
 	// Only consider memory-file category (not CLAUDE.md, rules, or MEMORY.md indexes)
 	var candidates []*MemoryFile
 	for _, f := range files {
-		if f.Category == "memory-file" && f.Project != "" {
+		if f.Category == categoryMemory && f.Project != "" {
 			candidates = append(candidates, f)
 		}
 	}

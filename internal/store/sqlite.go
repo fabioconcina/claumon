@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -167,7 +168,7 @@ func (s *Store) SaveUsageSnapshot(sessionPct, weeklyPct float64, sessionReset, w
 func (s *Store) LatestSnapshotTime() (t time.Time, ok bool, err error) {
 	var ts string
 	err = s.db.QueryRow(`SELECT timestamp FROM usage_snapshots ORDER BY timestamp DESC LIMIT 1`).Scan(&ts)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		return time.Time{}, false, nil
 	}
 	if err != nil {
@@ -200,7 +201,7 @@ func (s *Store) UpsertDailyAggregate(agg DailyAggregate) error {
 }
 
 func (s *Store) Prune(retentionDays int) error {
-	cutoff := time.Now().AddDate(0, 0, -retentionDays).Format("2006-01-02")
+	cutoff := time.Now().AddDate(0, 0, -retentionDays).Format(time.DateOnly)
 
 	res, err := s.db.Exec("DELETE FROM usage_snapshots WHERE timestamp < ?", cutoff)
 	if err != nil {
@@ -226,7 +227,7 @@ func (s *Store) GetHistory(days int) ([]DailyAggregate, error) {
 	since := now.AddDate(0, 0, -(days - 1))
 	rows, err := s.db.Query(
 		`SELECT date, input_tokens, output_tokens, cache_read_tokens, cache_create_tokens, cost_usd, session_count, message_count
-		 FROM daily_aggregates WHERE date >= ? ORDER BY date ASC`, since.Format("2006-01-02"),
+		 FROM daily_aggregates WHERE date >= ? ORDER BY date ASC`, since.Format(time.DateOnly),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("querying history: %w", err)
@@ -250,7 +251,7 @@ func (s *Store) GetHistory(days int) ([]DailyAggregate, error) {
 	// local date, matching how the parser aggregates sessions.
 	result := make([]DailyAggregate, 0, days)
 	for d := since; !d.After(now); d = d.AddDate(0, 0, 1) {
-		date := d.Format("2006-01-02")
+		date := d.Format(time.DateOnly)
 		if a, ok := byDate[date]; ok {
 			result = append(result, a)
 		} else {

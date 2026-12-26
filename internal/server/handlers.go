@@ -21,7 +21,7 @@ type Handlers struct {
 	memMu            sync.RWMutex
 	memories         memoryCache
 	usageMu          sync.RWMutex
-	latestUsage      map[string]interface{}
+	latestUsage      map[string]any
 	lastPollOK       time.Time
 	lastPollError    string
 	AuthProvider     *auth.Provider
@@ -89,7 +89,7 @@ func (h *Handlers) getMemories() memoryCache {
 	return h.memories
 }
 
-func (h *Handlers) SetLatestUsage(data map[string]interface{}) {
+func (h *Handlers) SetLatestUsage(data map[string]any) {
 	h.usageMu.Lock()
 	h.latestUsage = data
 	h.lastPollOK = time.Now()
@@ -100,7 +100,7 @@ func (h *Handlers) SetLatestUsage(data map[string]interface{}) {
 // ReplaceLatestUsage swaps the cached usage payload without counting as a
 // poll: last_poll_at and any poll error are left alone. Used to re-attach a
 // forecast computed after the fact.
-func (h *Handlers) ReplaceLatestUsage(data map[string]interface{}) {
+func (h *Handlers) ReplaceLatestUsage(data map[string]any) {
 	h.usageMu.Lock()
 	h.latestUsage = data
 	h.usageMu.Unlock()
@@ -120,7 +120,7 @@ func (h *Handlers) HandleUsage(w http.ResponseWriter, r *http.Request) {
 	h.usageMu.RUnlock()
 
 	if data == nil {
-		writeJSON(w, map[string]interface{}{
+		writeJSON(w, map[string]any{
 			"session_pct": 0,
 			"weekly_pct":  0,
 			"available":   false,
@@ -129,7 +129,7 @@ func (h *Handlers) HandleUsage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Clone to avoid mutating cached data
-	resp := make(map[string]interface{}, len(data)+2)
+	resp := make(map[string]any, len(data)+2)
 	for k, v := range data {
 		resp[k] = v
 	}
@@ -150,7 +150,7 @@ func (h *Handlers) HandleToday(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, parser.SessionAggregate{})
 		return
 	}
-	today := time.Now().Format("2006-01-02")
+	today := time.Now().Format(time.DateOnly)
 	writeJSON(w, daily[today])
 }
 
@@ -350,7 +350,7 @@ func (h *Handlers) HandleInfo(w http.ResponseWriter, r *http.Request) {
 	latest := h.latestVersion
 	available := h.updateAvailable
 	h.updateMu.RUnlock()
-	info := map[string]interface{}{
+	info := map[string]any{
 		"version":           h.Version,
 		"subscription_type": h.SubscriptionType,
 		"rate_limit_tier":   h.RateLimitTier,
@@ -378,7 +378,7 @@ func (h *Handlers) HandleForecast(w http.ResponseWriter, r *http.Request) {
 	data := h.latestUsage
 	h.usageMu.RUnlock()
 
-	resp := map[string]interface{}{"available": false, "data": nil}
+	resp := map[string]any{"available": false, "data": nil}
 	if data != nil {
 		if fc, ok := data["forecast"]; ok {
 			resp["available"] = true
@@ -394,7 +394,7 @@ func (h *Handlers) HandleForecast(w http.ResponseWriter, r *http.Request) {
 //
 // Query: ?gauge=session|weekly (required).
 func (h *Handlers) HandleForecastSample(w http.ResponseWriter, r *http.Request) {
-	unavailable := map[string]interface{}{"available": false, "data": nil}
+	unavailable := map[string]any{"available": false, "data": nil}
 	if h.Forecast == nil {
 		writeJSON(w, unavailable)
 		return
@@ -449,7 +449,7 @@ func (h *Handlers) HandleForecastSample(w http.ResponseWriter, r *http.Request) 
 	// MC requires headroom (threshold > u_now). Tell the frontend so it can show a
 	// "limit reached" message instead of the generic "no forecast" empty state.
 	if uNowPct >= thresholdPct {
-		writeJSON(w, map[string]interface{}{"available": false, "reason": "at_limit", "data": nil})
+		writeJSON(w, map[string]any{"available": false, "reason": "at_limit", "data": nil})
 		return
 	}
 
@@ -468,7 +468,7 @@ func (h *Handlers) HandleForecastSample(w http.ResponseWriter, r *http.Request) 
 			sample = applyCachedHeadline(sample, p)
 		}
 	}
-	writeJSON(w, map[string]interface{}{"available": true, "data": sample})
+	writeJSON(w, map[string]any{"available": true, "data": sample})
 }
 
 // applyCachedHeadline overrides a sample's headline numbers (projected %, 80%
@@ -512,7 +512,7 @@ func setJSONHeaders(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "application/json")
 }
 
-func writeJSON(w http.ResponseWriter, data interface{}) {
+func writeJSON(w http.ResponseWriter, data any) {
 	setJSONHeaders(w)
 	json.NewEncoder(w).Encode(data)
 }

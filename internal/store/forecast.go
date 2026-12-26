@@ -88,7 +88,7 @@ func (s *Store) GetWindowSnapshots(gauge, resetAt string, since time.Time) ([]Fo
 	q := fmt.Sprintf(`SELECT timestamp, %s FROM usage_snapshots
 		WHERE %s = ? AND timestamp >= ?
 		ORDER BY timestamp ASC`, pctCol, resetCol)
-	rows, err := s.db.Query(q, NormalizeResetAt(resetAt), since.UTC().Format("2006-01-02 15:04:05"))
+	rows, err := s.db.Query(q, NormalizeResetAt(resetAt), since.UTC().Format(time.DateTime))
 	if err != nil {
 		return nil, fmt.Errorf("query window snapshots: %w", err)
 	}
@@ -196,7 +196,7 @@ func (s *Store) GetCompletedSessions(gauge string, before time.Time, limit int) 
 // "YYYY-MM-DD HH:MM:SS" for the default CURRENT_TIMESTAMP.
 func parseSnapshotTime(s string) (time.Time, error) {
 	// Try the SQLite default format first.
-	if t, err := time.Parse("2006-01-02 15:04:05", s); err == nil {
+	if t, err := time.Parse(time.DateTime, s); err == nil {
 		return t.UTC(), nil
 	}
 	// Fall back to RFC3339 in case the driver returns it that way.

@@ -256,7 +256,7 @@ func main() {
 	dashboardURL := fmt.Sprintf("http://127.0.0.1:%d", cfg.Port)
 	go func() {
 		log.Printf("[startup] dashboard available at %s", dashboardURL)
-		if err := httpServer.ListenAndServe(); err != http.ErrServerClosed {
+		if err := httpServer.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 			log.Fatalf("[startup] HTTP server error: %v", err)
 		}
 	}()
@@ -528,7 +528,7 @@ func fetchAndBroadcastUsage(ctx context.Context, client *api.Client, st *store.S
 // attachForecasts runs the forecast service against the current usage payload
 // and folds the per-gauge results into evt under the "forecast" key. Empty on
 // the first few polls until the daily refit lands and history exists.
-func attachForecasts(evt map[string]interface{}, usage *api.UsageResponse, fcSvc *forecast.Service) {
+func attachForecasts(evt map[string]any, usage *api.UsageResponse, fcSvc *forecast.Service) {
 	now := time.Now()
 	thresholds := []float64{forecast.UIThresholdPct}
 	out := map[string]forecast.Payload{}
@@ -584,8 +584,8 @@ func toForecastSnapshots(rows []store.ForecastSnapshot) []forecast.Snapshot {
 	return out
 }
 
-func buildUsageEvent(usage *api.UsageResponse) map[string]interface{} {
-	evt := map[string]interface{}{
+func buildUsageEvent(usage *api.UsageResponse) map[string]any {
+	evt := map[string]any{
 		"session_pct":      usage.SessionPercent,
 		"weekly_pct":       usage.WeeklyPercent,
 		"session_reset":    formatDuration(usage.SessionResetDuration()),
@@ -603,9 +603,9 @@ func buildUsageEvent(usage *api.UsageResponse) map[string]interface{} {
 	addWindow("weekly_opus", usage.WeeklyOpusPct, usage.WeeklyOpusReset)
 	addWindow("weekly_design", usage.WeeklyDesignPct, usage.WeeklyDesignReset)
 	if len(usage.WeeklyScoped) > 0 {
-		scoped := make([]map[string]interface{}, 0, len(usage.WeeklyScoped))
+		scoped := make([]map[string]any, 0, len(usage.WeeklyScoped))
 		for _, s := range usage.WeeklyScoped {
-			scoped = append(scoped, map[string]interface{}{
+			scoped = append(scoped, map[string]any{
 				"name":  s.Name,
 				"pct":   s.Percent,
 				"reset": formatDuration(api.ParseResetDuration(s.ResetAt)),
@@ -656,7 +656,7 @@ func updateDailyAggregate(claudeDir string, st *store.Store) {
 		log.Printf("[aggregate] Failed to compute daily aggregates: %v", err)
 		return
 	}
-	today := time.Now().Format("2006-01-02")
+	today := time.Now().Format(time.DateOnly)
 	if err := st.UpsertDailyAggregate(toStoreAggregate(today, daily[today])); err != nil {
 		log.Printf("[aggregate] Failed to upsert daily aggregate: %v", err)
 	}

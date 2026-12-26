@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"errors"
 	"fmt"
 	"os/exec"
 	"strings"
@@ -18,7 +19,7 @@ func loadFromOSCredentialStore() ([]byte, error) {
 
 	result := strings.TrimSpace(string(out))
 	if result == "" {
-		return nil, fmt.Errorf("no credentials found in libsecret")
+		return nil, errors.New("no credentials found in libsecret")
 	}
 
 	return []byte(result), nil

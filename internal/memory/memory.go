@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	stdhtml "html"
 	"os"
@@ -20,10 +21,18 @@ import (
 	"github.com/yuin/goldmark/renderer/html"
 )
 
+// Memory file categories, as reported in MemoryFile.Category.
+const (
+	categoryClaudeMD = "claude-md"
+	categoryRules    = "rules"
+	categoryIndex    = "auto-memory" // a project's MEMORY.md
+	categoryMemory   = "memory-file" // an individual project memory
+)
+
 type MemoryFile struct {
 	Path        string `json:"path"`
 	Project     string `json:"project"`
-	Category    string `json:"category"` // "claude-md", "rules", "auto-memory", "memory-file"
+	Category    string `json:"category"` // one of the category constants
 	Content     string `json:"content"`
 	HTMLContent string `json:"html_content"`
 	ModTime     int64  `json:"mod_time"`
@@ -141,7 +150,7 @@ func TrashFile(claudeDir, path string) (string, error) {
 	}
 	for _, f := range files {
 		if f.Path == path {
-			if f.Category != "memory-file" {
+			if f.Category != categoryMemory {
 				return "", fmt.Errorf("refusing to delete protected %s file: %s", f.Category, path)
 			}
 
@@ -190,7 +199,7 @@ func TrashFile(claudeDir, path string) (string, error) {
 // intentionally opaque and path separators are rejected before touching disk.
 func RestoreFile(claudeDir, id string) (string, error) {
 	if id == "" || filepath.Base(id) != id || id == "." || id == ".." {
-		return "", fmt.Errorf("invalid trash id")
+		return "", errors.New("invalid trash id")
 	}
 	trashMu.Lock()
 	defer trashMu.Unlock()
@@ -200,10 +209,10 @@ func RestoreFile(claudeDir, id string) (string, error) {
 		return "", err
 	}
 	if !isRestorableMemoryPath(claudeDir, record.OriginalPath) {
-		return "", fmt.Errorf("invalid trash entry")
+		return "", errors.New("invalid trash entry")
 	}
 	if _, err := os.Stat(record.OriginalPath); err == nil {
-		return "", fmt.Errorf("cannot restore: destination already exists")
+		return "", errors.New("cannot restore: destination already exists")
 	} else if !os.IsNotExist(err) {
 		return "", err
 	}
@@ -234,7 +243,7 @@ func readTrashRecord(recordDir string) (trashRecord, error) {
 		return trashRecord{}, fmt.Errorf("invalid trash entry: %w", err)
 	}
 	if record.ID != filepath.Base(recordDir) {
-		return trashRecord{}, fmt.Errorf("invalid trash entry")
+		return trashRecord{}, errors.New("invalid trash entry")
 	}
 	return record, nil
 }
@@ -465,12 +474,12 @@ func DiscoverAll(claudeDir string) ([]*MemoryFile, error) {
 	var files []*MemoryFile
 
 	// 1. Global CLAUDE.md
-	if mf := readMemoryFile(filepath.Join(claudeDir, "CLAUDE.md"), "", "claude-md"); mf != nil {
+	if mf := readMemoryFile(filepath.Join(claudeDir, "CLAUDE.md"), "", categoryClaudeMD); mf != nil {
 		files = append(files, mf)
 	}
 
 	// 2. Global rules
-	files = append(files, globMarkdownFiles(filepath.Join(claudeDir, "rules"), "", "rules")...)
+	files = append(files, globMarkdownFiles(filepath.Join(claudeDir, "rules"), "", categoryRules)...)
 
 	// 3. Per-project memories
 	projectsDir := filepath.Join(claudeDir, "projects")
@@ -513,7 +522,7 @@ func discoverProjectMemories(projDir, projName string) []*MemoryFile {
 	var out []*MemoryFile
 
 	memoryDir := filepath.Join(projDir, "memory")
-	if mf := readMemoryFile(filepath.Join(memoryDir, "MEMORY.md"), projName, "auto-memory"); mf != nil {
+	if mf := readMemoryFile(filepath.Join(memoryDir, "MEMORY.md"), projName, categoryIndex); mf != nil {
 		out = append(out, mf)
 	}
 
@@ -522,7 +531,7 @@ func discoverProjectMemories(projDir, projName string) []*MemoryFile {
 			if e.IsDir() || !isMemoryFileName(e.Name()) {
 				continue
 			}
-			if mf := readMemoryFile(filepath.Join(memoryDir, e.Name()), projName, "memory-file"); mf != nil {
+			if mf := readMemoryFile(filepath.Join(memoryDir, e.Name()), projName, categoryMemory); mf != nil {
 				out = append(out, mf)
 			}
 		}
@@ -530,13 +539,13 @@ func discoverProjectMemories(projDir, projName string) []*MemoryFile {
 
 	// Project CLAUDE.md (in actual project directory, first match wins)
 	for _, rel := range []string{"CLAUDE.md", ".claude/CLAUDE.md"} {
-		if mf := readMemoryFile(filepath.Join(projName, rel), projName, "claude-md"); mf != nil {
+		if mf := readMemoryFile(filepath.Join(projName, rel), projName, categoryClaudeMD); mf != nil {
 			out = append(out, mf)
 			break
 		}
 	}
 
-	out = append(out, globMarkdownFiles(filepath.Join(projName, ".claude", "rules"), projName, "rules")...)
+	out = append(out, globMarkdownFiles(filepath.Join(projName, ".claude", "rules"), projName, categoryRules)...)
 	return out
 }
 

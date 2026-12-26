@@ -2,6 +2,7 @@ package auth
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -54,7 +55,7 @@ func parse(data []byte) (*Credentials, error) {
 	}
 
 	if f.ClaudeAiOauth.AccessToken == "" {
-		return nil, fmt.Errorf("no access token found in credentials")
+		return nil, errors.New("no access token found in credentials")
 	}
 
 	return &Credentials{

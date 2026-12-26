@@ -64,7 +64,7 @@ func checkBrokenLinks(files []*MemoryFile) []StalenessAlert {
 	knownPaths := pathIndex(files)
 	var alerts []StalenessAlert
 	for _, f := range files {
-		if f.Category != "auto-memory" {
+		if f.Category != categoryIndex {
 			continue
 		}
 		dir := filepath.Dir(f.Path)
@@ -96,7 +96,7 @@ func checkOrphanedFiles(files []*MemoryFile) []StalenessAlert {
 
 	var alerts []StalenessAlert
 	for _, f := range files {
-		if f.Category != "memory-file" {
+		if f.Category != categoryMemory {
 			continue
 		}
 		if referenced[f.Path] {
@@ -128,10 +128,10 @@ func checkIndexMismatch(files []*MemoryFile) []StalenessAlert {
 			projects[key] = &projInfo{}
 		}
 		switch f.Category {
-		case "auto-memory":
+		case categoryIndex:
 			projects[key].indexFile = f
 			projects[key].indexLinks = len(extractMarkdownLinks(f.Content))
-		case "memory-file":
+		case categoryMemory:
 			projects[key].fileCount++
 		}
 	}

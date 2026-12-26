@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"errors"
 	"fmt"
 	"os/exec"
 	"strings"
@@ -43,7 +44,8 @@ public class CredManager {
 	cmd := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script)
 	out, err := cmd.Output()
 	if err != nil {
-		if exitErr, ok := err.(*exec.ExitError); ok && len(exitErr.Stderr) > 0 {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && len(exitErr.Stderr) > 0 {
 			return nil, fmt.Errorf("Windows Credential Manager lookup failed: %w\nstderr: %s", err, exitErr.Stderr)
 		}
 		return nil, fmt.Errorf("Windows Credential Manager lookup failed: %w", err)
@@ -51,7 +53,7 @@ public class CredManager {
 
 	result := strings.TrimSpace(string(out))
 	if result == "" {
-		return nil, fmt.Errorf("no credentials found in Windows Credential Manager")
+		return nil, errors.New("no credentials found in Windows Credential Manager")
 	}
 
 	return []byte(result), nil

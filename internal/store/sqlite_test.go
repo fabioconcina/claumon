@@ -41,7 +41,7 @@ func TestOpenAndClose(t *testing.T) {
 func TestUpsertAndGetHistory(t *testing.T) {
 	st := openTestStore(t)
 
-	today := time.Now().Format("2006-01-02")
+	today := time.Now().Format(time.DateOnly)
 	agg := DailyAggregate{
 		Date:         today,
 		InputTokens:  1000,
@@ -78,7 +78,7 @@ func TestUpsertAndGetHistory(t *testing.T) {
 func TestUpsertOverwrites(t *testing.T) {
 	st := openTestStore(t)
 
-	today := time.Now().Format("2006-01-02")
+	today := time.Now().Format(time.DateOnly)
 	st.UpsertDailyAggregate(DailyAggregate{Date: today, InputTokens: 100})
 	st.UpsertDailyAggregate(DailyAggregate{Date: today, InputTokens: 999})
 
@@ -149,7 +149,7 @@ func TestGetHistoryRespectsDays(t *testing.T) {
 
 	// An out-of-window entry must not leak into the series.
 	st.UpsertDailyAggregate(DailyAggregate{Date: "2020-01-01", InputTokens: 100})
-	today := time.Now().Format("2006-01-02")
+	today := time.Now().Format(time.DateOnly)
 	st.UpsertDailyAggregate(DailyAggregate{Date: today, InputTokens: 42})
 
 	history, _ := st.GetHistory(7)
@@ -177,9 +177,9 @@ func TestGetHistoryZeroFillsGaps(t *testing.T) {
 	st := openTestStore(t)
 
 	now := time.Now()
-	d0 := now.Format("2006-01-02")
-	d2 := now.AddDate(0, 0, -2).Format("2006-01-02")
-	d3 := now.AddDate(0, 0, -3).Format("2006-01-02")
+	d0 := now.Format(time.DateOnly)
+	d2 := now.AddDate(0, 0, -2).Format(time.DateOnly)
+	d3 := now.AddDate(0, 0, -3).Format(time.DateOnly)
 	// Populate today and 3 days ago; leave the days in between empty.
 	st.UpsertDailyAggregate(DailyAggregate{Date: d0, InputTokens: 10})
 	st.UpsertDailyAggregate(DailyAggregate{Date: d3, InputTokens: 30})
@@ -191,8 +191,8 @@ func TestGetHistoryZeroFillsGaps(t *testing.T) {
 
 	// Dates must be strictly consecutive ascending, no gaps.
 	for i := 1; i < len(history); i++ {
-		prev, _ := time.Parse("2006-01-02", history[i-1].Date)
-		cur, _ := time.Parse("2006-01-02", history[i].Date)
+		prev, _ := time.Parse(time.DateOnly, history[i-1].Date)
+		cur, _ := time.Parse(time.DateOnly, history[i].Date)
 		if !cur.Equal(prev.AddDate(0, 0, 1)) {
 			t.Errorf("dates not continuous at %d: %s then %s", i, history[i-1].Date, history[i].Date)
 		}
@@ -219,7 +219,7 @@ func TestPruneRemovesOldData(t *testing.T) {
 	// Insert old aggregate
 	st.UpsertDailyAggregate(DailyAggregate{Date: "2020-01-01", InputTokens: 100})
 	// Insert recent aggregate
-	today := time.Now().Format("2006-01-02")
+	today := time.Now().Format(time.DateOnly)
 	st.UpsertDailyAggregate(DailyAggregate{Date: today, InputTokens: 200})
 
 	// Insert old snapshot (manually set timestamp)
@@ -254,7 +254,7 @@ func TestPruneKeepsAllWithinRetention(t *testing.T) {
 
 	// Insert aggregates for the last 3 days
 	for i := 0; i < 3; i++ {
-		date := time.Now().AddDate(0, 0, -i).Format("2006-01-02")
+		date := time.Now().AddDate(0, 0, -i).Format(time.DateOnly)
 		st.UpsertDailyAggregate(DailyAggregate{Date: date, InputTokens: i * 100})
 	}
 
@@ -271,8 +271,8 @@ func TestPruneRespectsRetentionDays(t *testing.T) {
 	st := openTestStore(t)
 
 	// Insert one aggregate at exactly 10 days ago, one at 5 days ago
-	old := time.Now().AddDate(0, 0, -10).Format("2006-01-02")
-	recent := time.Now().AddDate(0, 0, -5).Format("2006-01-02")
+	old := time.Now().AddDate(0, 0, -10).Format(time.DateOnly)
+	recent := time.Now().AddDate(0, 0, -5).Format(time.DateOnly)
 	st.UpsertDailyAggregate(DailyAggregate{Date: old, InputTokens: 100})
 	st.UpsertDailyAggregate(DailyAggregate{Date: recent, InputTokens: 200})
 

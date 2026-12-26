@@ -68,7 +68,7 @@ func BuildGraph(files []*MemoryFile) *GraphData {
 	// Index-link edges: MEMORY.md -> referenced files
 	knownPaths := pathIndex(files)
 	for _, f := range files {
-		if f.Category != "auto-memory" {
+		if f.Category != categoryIndex {
 			continue
 		}
 		dir := filepath.Dir(f.Path)
