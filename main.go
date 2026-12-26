@@ -101,27 +101,34 @@ func loadConfig() Config {
 
 var version = "dev"
 
+// runSubcommand runs the subcommand named on the command line, if any, and
+// reports whether there was one.
+func runSubcommand() bool {
+	if len(os.Args) < 2 {
+		return false
+	}
+	switch os.Args[1] {
+	case "version":
+		fmt.Println(version)
+	case "update":
+		runUpdate()
+	case "service":
+		runService()
+	case "diagnostics":
+		runDiagnostics()
+	case "bench":
+		runBench()
+	default:
+		return false
+	}
+	return true
+}
+
 func main() {
 	log.SetFlags(log.LstdFlags | log.Lshortfile)
 
-	if len(os.Args) > 1 {
-		switch os.Args[1] {
-		case "version":
-			fmt.Println(version)
-			return
-		case "update":
-			runUpdate()
-			return
-		case "service":
-			runService()
-			return
-		case "diagnostics":
-			runDiagnostics()
-			return
-		case "bench":
-			runBench()
-			return
-		}
+	if runSubcommand() {
+		return
 	}
 
 	openBrowser := flag.Bool("open", false, "Open dashboard in browser on startup")
@@ -191,58 +198,20 @@ func main() {
 
 	// Start usage poller (provider handles credential reload on expiry)
 	if provider.HasToken() {
-		apiClient := api.NewClient(provider)
-		go pollUsage(ctx, apiClient, provider, st, srv.Broker, srv.Handlers, fcSvc, fcReady, time.Duration(cfg.PollIntervalSecs)*time.Second)
+		interval := time.Duration(cfg.PollIntervalSecs) * time.Second
+		p := &poller{
+			client: api.NewClient(provider), provider: provider, st: st, broker: srv.Broker, handlers: srv.Handlers, forecast: fcSvc,
+			interval: interval, backoff: interval, lastAuthOK: true,
+		}
+		go p.run(ctx, fcReady)
 	}
 
-	// Start file watcher
-	w, err := watcher.New(cfg.ClaudeDir)
-	if err != nil {
-		log.Printf("[watcher] Failed to start: %v", err)
-	} else {
-		stuckThreshold := time.Duration(cfg.StuckThresholdMins) * time.Minute
-		w.OnSessionChange(func(path string) {
-			log.Printf("[watcher] Session changed: %s", filepath.Base(path))
-			sessions, err := parser.DiscoverTodaySessions(cfg.ClaudeDir)
-			if err == nil {
-				parser.EnrichSessionsWithProcessStatus(sessions, cfg.ClaudeDir, stuckThreshold)
-				srv.Broker.SendJSON("sessions", sessions)
-			}
-			// Update daily aggregate
-			updateDailyAggregate(cfg.ClaudeDir, st)
-		})
-
-		w.OnMemoryChange(func(path string) {
-			log.Printf("[watcher] Memory changed: %s", filepath.Base(path))
-			srv.Handlers.RefreshMemories()
-			srv.Broker.SendJSON("memory_changed", map[string]string{"path": path})
-		})
-
-		go func() {
-			if err := w.Start(ctx); err != nil {
-				log.Printf("[watcher] Stopped with an error: %v", err)
-			}
-		}()
-	}
+	startWatcher(ctx, cfg, st, srv)
 
 	// Check GitHub for a newer release shortly after startup, then daily.
 	go checkUpdates(ctx, version, srv.Handlers, srv.Broker)
 
-	// Daily maintenance: refresh pricing, prune old data, refit forecast.
-	go func() {
-		ticker := time.NewTicker(24 * time.Hour)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				pricing.RefreshAsync(pricingTable, cfg.PricingOverrides)
-				pruneOldData(cfg, st)
-				fcSvc.RefitAll(time.Now())
-			}
-		}
-	}()
+	go runDailyMaintenance(ctx, cfg, st, pricingTable, fcSvc)
 
 	// Historical backfill and initial prune (runs once at startup, in background)
 	go func() {
@@ -295,6 +264,57 @@ func main() {
 		log.Printf("[shutdown] HTTP server did not stop cleanly: %v", err)
 	}
 	log.Printf("[shutdown] bye")
+}
+
+// startWatcher pushes live updates to the dashboard when session or memory
+// files change. Without a watcher the dashboard still works, so a failure is
+// only logged.
+func startWatcher(ctx context.Context, cfg Config, st *store.Store, srv *server.Server) {
+	w, err := watcher.New(cfg.ClaudeDir)
+	if err != nil {
+		log.Printf("[watcher] Failed to start: %v", err)
+		return
+	}
+
+	w.OnSessionChange(func(path string) {
+		log.Printf("[watcher] Session changed: %s", filepath.Base(path))
+		if sessions, err := parser.DiscoverTodaySessions(cfg.ClaudeDir); err != nil {
+			log.Printf("[watcher] Could not list today's sessions: %v", err)
+		} else {
+			parser.EnrichSessionsWithProcessStatus(sessions, cfg.ClaudeDir, srv.Handlers.StuckThreshold)
+			srv.Broker.SendJSON("sessions", sessions)
+		}
+		updateDailyAggregate(cfg.ClaudeDir, st)
+	})
+
+	w.OnMemoryChange(func(path string) {
+		log.Printf("[watcher] Memory changed: %s", filepath.Base(path))
+		srv.Handlers.RefreshMemories()
+		srv.Broker.SendJSON("memory_changed", map[string]string{"path": path})
+	})
+
+	go func() {
+		if err := w.Start(ctx); err != nil {
+			log.Printf("[watcher] Stopped with an error: %v", err)
+		}
+	}()
+}
+
+// runDailyMaintenance refreshes pricing, prunes old data and refits the
+// forecast once a day until ctx is done.
+func runDailyMaintenance(ctx context.Context, cfg Config, st *store.Store, pricingTable *pricing.Table, fcSvc *forecast.Service) {
+	ticker := time.NewTicker(24 * time.Hour)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			pricing.RefreshAsync(pricingTable, cfg.PricingOverrides)
+			pruneOldData(cfg, st)
+			fcSvc.RefitAll(time.Now())
+		}
+	}
 }
 
 // pruneOldData drops usage history past the retention period and memory
@@ -357,7 +377,9 @@ func checkUpdates(ctx context.Context, current string, handlers *server.Handlers
 	}
 }
 
-func pollUsage(ctx context.Context, client *api.Client, provider *auth.Provider, st *store.Store, broker *server.SSEBroker, handlers *server.Handlers, fcSvc *forecast.Service, fcReady <-chan struct{}, interval time.Duration) {
+// run polls usage until ctx is done. fcReady is closed once the startup refit
+// has finished.
+func (p *poller) run(ctx context.Context, fcReady <-chan struct{}) {
 	// Resume the poll cadence across restarts rather than always polling a few
 	// seconds after start. The poller's backoff is in-memory only, so without
 	// this a burst of restarts each fires an immediate poll and trips the usage
@@ -365,10 +387,10 @@ func pollUsage(ctx context.Context, client *api.Client, provider *auth.Provider,
 	// poll to its next interval boundary; a short floor still applies so the
 	// dashboard comes up promptly on a cold start.
 	initialDelay := 5 * time.Second
-	if last, ok, err := st.LatestSnapshotTime(); err != nil {
+	if last, ok, err := p.st.LatestSnapshotTime(); err != nil {
 		log.Printf("[poll] Could not read last snapshot time: %v", err)
 	} else if ok {
-		if wait := time.Until(last.Add(interval)); wait > initialDelay {
+		if wait := time.Until(last.Add(p.interval)); wait > initialDelay {
 			initialDelay = wait
 			log.Printf("[poll] Last snapshot %v ago; first poll in %v to resume cadence",
 				time.Since(last).Round(time.Second), initialDelay.Round(time.Second))
@@ -380,11 +402,6 @@ func pollUsage(ctx context.Context, client *api.Client, provider *auth.Provider,
 		return
 	case <-time.After(initialDelay):
 	}
-	p := &poller{
-		client: client, provider: provider, st: st, broker: broker, handlers: handlers, forecast: fcSvc,
-		interval: interval, backoff: interval, lastAuthOK: true,
-	}
-
 	p.fetch(ctx)
 	next := time.After(p.backoff)
 	for {
@@ -401,8 +418,16 @@ func pollUsage(ctx context.Context, client *api.Client, provider *auth.Provider,
 	}
 }
 
+// usageFetcher is the part of *api.Client the poller needs, so tests can poll
+// without the network.
+type usageFetcher interface {
+	FetchUsage(ctx context.Context) (*api.UsageResponse, error)
+}
+
+// poller fetches usage at a fixed interval, stores and broadcasts it, and backs
+// off on errors.
 type poller struct {
-	client      *api.Client
+	client      usageFetcher
 	provider    *auth.Provider
 	st          *store.Store
 	broker      *server.SSEBroker
@@ -464,7 +489,7 @@ func (p *poller) fetch(ctx context.Context) {
 		p.authWaiting = false
 	}
 
-	usage, err := fetchAndBroadcastUsage(ctx, p.client, p.st, p.broker, p.handlers, p.forecast)
+	usage, err := p.fetchAndBroadcast(ctx)
 	p.lastAuthOK = broadcastAuthStatus(p.provider, p.broker, p.lastAuthOK)
 	if err == nil {
 		p.lastUsage = usage
@@ -516,23 +541,23 @@ func retryBackoff(err error, defaultBackoff time.Duration) time.Duration {
 	return defaultBackoff
 }
 
-func fetchAndBroadcastUsage(ctx context.Context, client *api.Client, st *store.Store, broker *server.SSEBroker, handlers *server.Handlers, fcSvc *forecast.Service) (*api.UsageResponse, error) {
-	usage, err := client.FetchUsage(ctx)
+func (p *poller) fetchAndBroadcast(ctx context.Context) (*api.UsageResponse, error) {
+	usage, err := p.client.FetchUsage(ctx)
 	if err != nil {
 		log.Printf("[poll] Usage fetch error: %v", err)
 		return nil, err
 	}
 
 	// Save snapshot
-	if err := st.SaveUsageSnapshot(usage.SessionPercent, usage.WeeklyPercent, usage.SessionResetAt, usage.WeeklyResetAt, usage.Raw); err != nil {
+	if err := p.st.SaveUsageSnapshot(usage.SessionPercent, usage.WeeklyPercent, usage.SessionResetAt, usage.WeeklyResetAt, usage.Raw); err != nil {
 		log.Printf("[poll] Failed to save usage snapshot: %v", err)
 	}
 
 	// Broadcast to SSE clients
 	evt := buildUsageEvent(usage)
-	attachForecasts(evt, usage, fcSvc)
-	broker.SendJSON("usage", evt)
-	handlers.SetLatestUsage(evt)
+	attachForecasts(evt, usage, p.forecast)
+	p.broker.SendJSON("usage", evt)
+	p.handlers.SetLatestUsage(evt)
 	log.Printf("[poll] Usage: session=%.1f%% weekly=%.1f%%", usage.SessionPercent, usage.WeeklyPercent)
 	return usage, nil
 }
@@ -695,13 +720,18 @@ func backfillHistory(claudeDir string, st *store.Store) {
 	log.Printf("[backfill] Done: %d days", count)
 }
 
+// exitf prints an error to stderr and exits with status 1.
+func exitf(format string, args ...any) {
+	fmt.Fprintf(os.Stderr, format+"\n", args...)
+	os.Exit(1)
+}
+
 func runUpdate() {
 	fmt.Printf("claumon %s — checking for updates...\n", version)
 
 	rel, err := updater.CheckLatest()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-		os.Exit(1)
+		exitf("Error: %v", err)
 	}
 
 	if !updater.NeedsUpdate(version, rel.TagName) {
@@ -711,13 +741,11 @@ func runUpdate() {
 
 	fmt.Printf("New version available: %s → %s\n", version, rel.TagName)
 	if updater.InstalledViaHomebrew() {
-		fmt.Fprintf(os.Stderr, "claumon was installed with Homebrew; update it with: %s\n", updater.BrewCommand(service.RestartCommand()))
-		os.Exit(1)
+		exitf("claumon was installed with Homebrew; update it with: %s", updater.BrewCommand(service.RestartCommand()))
 	}
 	newVersion, err := updater.Update(rel)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Update failed: %v\n", err)
-		os.Exit(1)
+		exitf("Update failed: %v", err)
 	}
 
 	fmt.Printf("Updated to %s\n", newVersion)
@@ -745,13 +773,11 @@ func runService() {
 	case "install":
 		execPath, err := os.Executable()
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "Error resolving executable path: %v\n", err)
-			os.Exit(1)
+			exitf("Error resolving executable path: %v", err)
 		}
 		cfg := loadConfig()
 		if err := service.Install(execPath); err != nil {
-			fmt.Fprintf(os.Stderr, "Install failed: %v\n", err)
-			os.Exit(1)
+			exitf("Install failed: %v", err)
 		}
 		fmt.Printf("claumon %s — service installed and started (port %d)\n", version, cfg.Port)
 		fmt.Printf("Dashboard: http://127.0.0.1:%d\n", cfg.Port)
@@ -761,29 +787,25 @@ func runService() {
 
 	case "uninstall":
 		if err := service.Uninstall(); err != nil {
-			fmt.Fprintf(os.Stderr, "Uninstall failed: %v\n", err)
-			os.Exit(1)
+			exitf("Uninstall failed: %v", err)
 		}
 		fmt.Println("Service stopped and removed from startup.")
 
 	case "status":
 		status, err := service.Status()
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-			os.Exit(1)
+			exitf("Error: %v", err)
 		}
 		fmt.Printf("Service: %s\n", status)
 
 	case "restart":
 		if err := service.Restart(); err != nil {
-			fmt.Fprintf(os.Stderr, "Restart failed: %v\n", err)
-			os.Exit(1)
+			exitf("Restart failed: %v", err)
 		}
 		fmt.Println("Service restarted")
 
 	default:
-		fmt.Fprintf(os.Stderr, "Unknown action: %s\nUsage: claumon service <install|uninstall|status|restart>\n", action)
-		os.Exit(1)
+		exitf("Unknown action: %s\nUsage: claumon service <install|uninstall|status|restart>", action)
 	}
 }
 
