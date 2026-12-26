@@ -28,9 +28,13 @@ func TestNormalizeModel(t *testing.T) {
 		{"claude-fable-5", "claude-fable-5"},
 		{"claude-mythos-5-1", "claude-mythos-5-1"},
 		{"claude-mythos-5", "claude-mythos-5"},
+		{"claude-opus-5-6", "claude-opus-5-6"},
+		{"claude-opus-5-6-20261201", "claude-opus-5-6"},
 		{"claude-opus-5-5", "claude-opus-5-5"},
 		{"claude-opus-5-5-20261001", "claude-opus-5-5"},
 		{"claude-opus-5", "claude-opus-5"},
+		{"claude-sonnet-5-6", "claude-sonnet-5-6"},
+		{"claude-sonnet-5-6-20261201", "claude-sonnet-5-6"},
 		{"claude-sonnet-5-5", "claude-sonnet-5-5"},
 		{"claude-sonnet-5-5-20261101", "claude-sonnet-5-5"},
 		{"claude-sonnet-5", "claude-sonnet-5"},
@@ -50,10 +54,10 @@ func TestNormalizeModel(t *testing.T) {
 		// Family-based fallback
 		{"some-fable-model", "claude-fable-5-2"},
 		{"some-mythos-model", "claude-mythos-5-2"},
-		{"some-opus-model", "claude-opus-5-5"},
+		{"some-opus-model", "claude-opus-5-6"},
 		{"some-haiku-model", "claude-haiku-5-5"},
-		{"unknown-model", "claude-sonnet-5-5"},
-		{"", "claude-sonnet-5-5"},
+		{"unknown-model", "claude-sonnet-5-6"},
+		{"", "claude-sonnet-5-6"},
 	}
 
 	for _, tt := range tests {

@@ -217,7 +217,7 @@ func costFor(model string, in, out, cacheRead, cacheCreate, cacheCreate1h int) f
 		if _, warned := warnedModels.LoadOrStore(model, true); !warned {
 			log.Printf("[pricing] Unknown model %q — using sonnet pricing. Update pricing.json?", model)
 		}
-		p, _ = pricingTable.Get("claude-sonnet-5-5")
+		p, _ = pricingTable.Get("claude-sonnet-5-6")
 	}
 	return float64(in)/1e6*p.Input +
 		float64(out)/1e6*p.Output +
@@ -228,7 +228,7 @@ func costFor(model string, in, out, cacheRead, cacheCreate, cacheCreate1h int) f
 
 func normalizeModel(model string) string {
 	if pricingTable == nil {
-		return "claude-sonnet-5-5"
+		return "claude-sonnet-5-6"
 	}
 
 	// Strip date suffixes like "claude-sonnet-4-6-20250514". Prefer the
@@ -250,11 +250,11 @@ func normalizeModel(model string) string {
 	case strings.Contains(model, "mythos"):
 		return "claude-mythos-5-2"
 	case strings.Contains(model, "opus"):
-		return "claude-opus-5-5"
+		return "claude-opus-5-6"
 	case strings.Contains(model, "haiku"):
 		return "claude-haiku-5-5"
 	default:
-		return "claude-sonnet-5-5"
+		return "claude-sonnet-5-6"
 	}
 }
 
