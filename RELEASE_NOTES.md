@@ -1,33 +1,44 @@
-## More accurate costs
+## Subagents now count toward your usage
 
-- **1-hour cache writes are priced at the 1-hour rate.** Claude Code writes
-  its prompt cache with the 1-hour lifetime, which costs 2x base input
-  rather than the 1.25x of the default 5 minutes. claumon priced every
-  cache write at the 5-minute rate, so costs were undercounted. Each
-  response's split between the two is now read from the transcript. On my
-  last 30 days of Opus 5.5 use, the corrected total is 16% higher. Past
-  days are recomputed at startup, as long as their transcripts still exist.
+- **Subagent tokens and costs are included.** Claude Code logs the work of
+  the subagents a session runs in separate files, which claumon never read.
+  They now add to their parent session, Today, History and the hourly
+  heatmap, each priced at the subagent's own model. On my data this added
+  about 13% to the cost. Thanks to @Evanok for finding and fixing it (#16).
 
-- **Fable 5.2, Mythos 5.2, Sonnet 5.5 and Haiku 5.5 pricing.** Fable 5.2
-  and Mythos 5.2 are $8/$40 per MTok with cache reads at $0.20, Sonnet 5.5
-  is $2/$10 with cache reads at $0.10, and Haiku 5.5 is $0.10/$0.50.
-  Haiku 5.5 sessions were previously costed at Haiku 4.5 rates, 10x too
-  high. Haiku 5.5's higher rate for prompts over 100K tokens isn't modeled
-  yet, so long Haiku 5.5 prompts are undercounted.
+- **What you'll see after updating:** token and cost numbers go up if you
+  use subagents. Past days are recomputed at startup, as long as their
+  transcripts still exist. Rate-limit gauges and forecasts don't change:
+  they come from Anthropic's usage API.
 
-- **Family fallbacks track the current generation.** Unknown fable, mythos,
-  opus, sonnet and haiku IDs now resolve to Fable 5.2, Mythos 5.2, Opus 5.5,
-  Sonnet 5.5 and Haiku 5.5.
+- **Sessions that switch models are priced correctly.** The whole session
+  was priced at the last model it used, so its cost could disagree with the
+  daily totals. Each response is now priced at its own model.
 
-## Fewer stuck connections
+- **Opus 5.6 and Sonnet 5.6 pricing.** They cost the same as the 5.5 models:
+  $4/$20 per MTok with cache reads at $0.20 for Opus, $2/$10 with cache
+  reads at $0.10 for Sonnet. Before, Opus 5.6 was priced at the higher
+  Opus 5 rates and Sonnet 5.6 cache reads at twice their price. Running
+  installs may already have the new prices from the daily price refresh.
 
-- **A hidden dashboard lets go of its live connection.** Browsers allow six
-  connections per address, shared by every tab and VS Code panel. A
-  dashboard left open in a background tab now disconnects after 15 seconds
-  out of sight and reconnects (and refreshes) when you come back, so
-  several open dashboards no longer leave one waiting for updates. In VS
-  Code this needs the next release of the claumon extension.
+- **Session details open again** for sessions with a reply that has no
+  output tokens. They showed "Failed to load session".
 
-- **Shorter README.** Service setup per OS, release verification, live
-  updates, data storage and the architecture moved to
-  [REFERENCE.md](https://github.com/fabioconcina/claumon/blob/main/REFERENCE.md).
+## Security fix
+
+- **File names can no longer run code in the dashboard.** Some file names
+  and memory fields were put into the page without escaping. A cloned
+  project with a specially crafted file name in `.claude/rules/` could have
+  run a script in the dashboard, which can read your sessions and memory
+  files, stop sessions and move memory files to the trash. I found this
+  while reviewing the code and don't know of anyone using it. Updating is
+  recommended.
+
+- **Links to files with quotes in their names work** in Memory Health and
+  the memory graph.
+
+## Memory health
+
+- **Spanish memories are scored fairly.** Specificity only recognized
+  English wording, so memories written in Spanish scored low and got "not
+  clear what to do" suggestions. Thanks to @ezeed (#3).
