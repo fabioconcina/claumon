@@ -35,6 +35,20 @@ type apiResponse struct {
 	CacheCreate1h int // the part of CacheCreate written with the 1-hour lifetime
 }
 
+// cost returns the unrounded USD cost at the model that produced the response.
+func (r apiResponse) cost() float64 {
+	return costFor(r.Model, r.Input, r.Output, r.CacheRead, r.CacheCreate, r.CacheCreate1h)
+}
+
+// usageTotal is the summed token usage and cost of a set of API responses.
+type usageTotal struct {
+	InputTokens       int
+	OutputTokens      int
+	CacheReadTokens   int
+	CacheCreateTokens int
+	CostUSD           float64 // unrounded
+}
+
 // responseLog collects one entry per assistant API response in a session
 // file. Claude Code writes a separate JSONL line for each content block of a
 // response (text, thinking, each tool_use), and every one of those lines
@@ -44,6 +58,21 @@ type apiResponse struct {
 type responseLog struct {
 	entries []apiResponse
 	index   map[string]int
+}
+
+// total sums the collected responses. Each one is priced at its own model: a
+// session can switch models, and subagents often run on a different model than
+// their parent session.
+func (l *responseLog) total() usageTotal {
+	var t usageTotal
+	for _, r := range l.entries {
+		t.InputTokens += r.Input
+		t.OutputTokens += r.Output
+		t.CacheReadTokens += r.CacheRead
+		t.CacheCreateTokens += r.CacheCreate
+		t.CostUSD += r.cost()
+	}
+	return t
 }
 
 func (l *responseLog) add(entry *jsonlLine) {

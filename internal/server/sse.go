@@ -63,25 +63,22 @@ func (b *SSEBroker) Run(ctx context.Context) {
 			log.Printf("[sse] client disconnected (%d total)", len(b.clients))
 
 		case event := <-b.broadcast:
-			b.mu.RLock()
-			for ch := range b.clients {
-				select {
-				case ch <- event:
-				default:
-					// Client too slow, skip
-				}
-			}
-			b.mu.RUnlock()
+			b.fanOut(event)
 
 		case <-pingTicker.C:
-			b.mu.RLock()
-			for ch := range b.clients {
-				select {
-				case ch <- SSEEvent{Event: "ping", Data: `{"time":"` + time.Now().Format(time.RFC3339) + `"}`}:
-				default:
-				}
-			}
-			b.mu.RUnlock()
+			b.fanOut(SSEEvent{Event: "ping", Data: `{"time":"` + time.Now().Format(time.RFC3339) + `"}`})
+		}
+	}
+}
+
+// fanOut hands event to every client, skipping those too slow to keep up.
+func (b *SSEBroker) fanOut(event SSEEvent) {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	for ch := range b.clients {
+		select {
+		case ch <- event:
+		default:
 		}
 	}
 }

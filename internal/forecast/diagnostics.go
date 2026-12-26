@@ -51,12 +51,6 @@ type HorizonBin struct {
 // score (default 100 if zero).
 func Score(sessions []Session, prior Prior, cal Calibration, cfg Config, forecastsPerSession int, minHorizon time.Duration, thresholdPct float64) Diagnostics {
 	cfg = cfg.withDefaults()
-	if forecastsPerSession <= 0 {
-		forecastsPerSession = 6
-	}
-	if minHorizon <= 0 {
-		minHorizon = 30 * time.Minute
-	}
 	if thresholdPct <= 0 {
 		thresholdPct = 100
 	}
@@ -93,32 +87,12 @@ func Score(sessions []Session, prior Prior, cal Calibration, cfg Config, forecas
 		d.NSessions++
 
 		tStart := s.Snapshots[0].Time
-		earliest := tStart.Add(cfg.TauRecent)
-		latest := s.Reset.Add(-minHorizon)
-		if !latest.After(earliest) {
-			continue
-		}
 
 		// Did this session actually cross the threshold? If so, when?
 		actualCrossH, crossed := firstCrossing(s.Snapshots, threshold, tStart)
 
-		for k := 0; k < forecastsPerSession; k++ {
-			frac := (float64(k) + 0.5) / float64(forecastsPerSession)
-			tf := earliest.Add(time.Duration(frac * float64(latest.Sub(earliest))))
-
-			recent := filterRecent(s.Snapshots, tf, cfg.TauRecent)
-			if len(recent) < 3 {
-				continue
-			}
-			uAtTf, ok := interpAt(s.Snapshots, tf)
-			if !ok {
-				continue
-			}
-			post := EstimatePosterior(recent, prior)
-			deltaH := s.Reset.Sub(tf).Hours()
-			if deltaH <= 0 {
-				continue
-			}
+		for _, p := range replaySession(s, prior, cfg, forecastsPerSession, minHorizon) {
+			tf, uAtTf, post, deltaH := p.at, p.u, p.post, p.deltaH
 
 			rateVar := EffectiveRateVar(post.TauPostSq, cal.BarTauSq)
 			fc := ProjectForecast(uAtTf, post.RHat, rateVar, cal.SigmaSessionSq, deltaH)

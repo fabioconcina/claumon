@@ -1,6 +1,7 @@
 package store
 
 import (
+	"database/sql"
 	"fmt"
 	"time"
 )
@@ -91,6 +92,12 @@ func (s *Store) GetWindowSnapshots(gauge, resetAt string, since time.Time) ([]Fo
 	if err != nil {
 		return nil, fmt.Errorf("query window snapshots: %w", err)
 	}
+	return scanSnapshots(rows)
+}
+
+// scanSnapshots reads (timestamp, percent) rows and closes them. Rows with an
+// unparseable timestamp are skipped.
+func scanSnapshots(rows *sql.Rows) ([]ForecastSnapshot, error) {
 	defer rows.Close()
 
 	var out []ForecastSnapshot
@@ -98,7 +105,7 @@ func (s *Store) GetWindowSnapshots(gauge, resetAt string, since time.Time) ([]Fo
 		var ts string
 		var pct float64
 		if err := rows.Scan(&ts, &pct); err != nil {
-			return nil, fmt.Errorf("scan window snapshot: %w", err)
+			return nil, fmt.Errorf("scan snapshot: %w", err)
 		}
 		t, err := parseSnapshotTime(ts)
 		if err != nil {
@@ -106,7 +113,10 @@ func (s *Store) GetWindowSnapshots(gauge, resetAt string, since time.Time) ([]Fo
 		}
 		out = append(out, ForecastSnapshot{Time: t, U: pctToFraction(pct)})
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate snapshots: %w", err)
+	}
+	return out, nil
 }
 
 // GetCompletedSessions returns completed past windows for the given gauge:
@@ -162,25 +172,14 @@ func (s *Store) GetCompletedSessions(gauge string, before time.Time, limit int) 
 	snapQ := fmt.Sprintf(`SELECT timestamp, %s FROM usage_snapshots
 		WHERE %s = ? ORDER BY timestamp ASC`, pctCol, resetCol)
 	for _, m := range metas {
-		srows, err := s.db.Query(snapQ, m.reset)
+		rows, err := s.db.Query(snapQ, m.reset)
 		if err != nil {
 			return nil, fmt.Errorf("query session snapshots: %w", err)
 		}
-		var snaps []ForecastSnapshot
-		for srows.Next() {
-			var ts string
-			var pct float64
-			if err := srows.Scan(&ts, &pct); err != nil {
-				srows.Close()
-				return nil, fmt.Errorf("scan session snapshot: %w", err)
-			}
-			t, err := parseSnapshotTime(ts)
-			if err != nil {
-				continue
-			}
-			snaps = append(snaps, ForecastSnapshot{Time: t, U: pctToFraction(pct)})
+		snaps, err := scanSnapshots(rows)
+		if err != nil {
+			return nil, err
 		}
-		srows.Close()
 		if len(snaps) < 2 {
 			continue
 		}

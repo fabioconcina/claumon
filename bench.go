@@ -115,21 +115,9 @@ func benchRun() {
 }
 
 func loadBenchSessions(st *store.Store, gauge string) []forecast.Session {
-	rows, err := st.GetCompletedSessions(gauge, time.Now(), 0)
+	stored, err := (&storeAdapter{st: st}).GetCompletedSessions(gauge, time.Now(), 0)
 	if err != nil {
 		log.Fatalf("load sessions: %v", err)
 	}
-	dur := forecast.SessionDuration
-	if gauge == "weekly" {
-		dur = forecast.WeeklyDuration
-	}
-	sessions := make([]forecast.Session, len(rows))
-	for i, r := range rows {
-		snaps := make([]forecast.Snapshot, len(r.Snapshots))
-		for j, sn := range r.Snapshots {
-			snaps[j] = forecast.Snapshot{Time: sn.Time, U: sn.U}
-		}
-		sessions[i] = forecast.Session{Reset: r.ResetAt, DurationHours: dur.Hours(), UFinal: r.UFinal, Snapshots: snaps}
-	}
-	return sessions
+	return forecast.SessionsFromStore(forecast.GaugeKind(gauge), stored)
 }

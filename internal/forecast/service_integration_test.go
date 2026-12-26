@@ -15,14 +15,14 @@ import (
 // the dashboard uses (store -> Refit -> SampleFor), short of the HTTP shims.
 type sqlStoreAdapter struct{ st *store.Store }
 
-func (a *sqlStoreAdapter) GetWindowSnapshots(gauge, resetAt string, since time.Time) ([]StoreSnapshot, error) {
+func (a *sqlStoreAdapter) GetWindowSnapshots(gauge, resetAt string, since time.Time) ([]Snapshot, error) {
 	rows, err := a.st.GetWindowSnapshots(gauge, resetAt, since)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]StoreSnapshot, len(rows))
+	out := make([]Snapshot, len(rows))
 	for i, r := range rows {
-		out[i] = StoreSnapshot{Time: r.Time, U: r.U}
+		out[i] = Snapshot{Time: r.Time, U: r.U}
 	}
 	return out, nil
 }
@@ -34,9 +34,9 @@ func (a *sqlStoreAdapter) GetCompletedSessions(gauge string, before time.Time, l
 	}
 	out := make([]StoreSession, len(rows))
 	for i, r := range rows {
-		snaps := make([]StoreSnapshot, len(r.Snapshots))
+		snaps := make([]Snapshot, len(r.Snapshots))
 		for j, sn := range r.Snapshots {
-			snaps[j] = StoreSnapshot{Time: sn.Time, U: sn.U}
+			snaps[j] = Snapshot{Time: sn.Time, U: sn.U}
 		}
 		out[i] = StoreSession{ResetAt: r.ResetAt, UFinal: r.UFinal, Snapshots: snaps}
 	}

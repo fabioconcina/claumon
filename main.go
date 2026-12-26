@@ -228,10 +228,7 @@ func main() {
 				return
 			case <-ticker.C:
 				pricing.RefreshAsync(pricingTable, cfg.PricingOverrides)
-				if err := st.Prune(cfg.RetentionDays); err != nil {
-					log.Printf("[prune] Error: %v", err)
-				}
-				pruneMemoryTrash(cfg.ClaudeDir)
+				pruneOldData(cfg, st)
 				fcSvc.RefitAll(time.Now())
 			}
 		}
@@ -240,10 +237,7 @@ func main() {
 	// Historical backfill and initial prune (runs once at startup, in background)
 	go func() {
 		backfillHistory(cfg.ClaudeDir, st)
-		if err := st.Prune(cfg.RetentionDays); err != nil {
-			log.Printf("[prune] Error: %v", err)
-		}
-		pruneMemoryTrash(cfg.ClaudeDir)
+		pruneOldData(cfg, st)
 	}()
 
 	// Initial daily aggregate
@@ -291,8 +285,13 @@ func main() {
 	log.Printf("[shutdown] bye")
 }
 
-func pruneMemoryTrash(claudeDir string) {
-	removed, err := memory.PruneTrash(claudeDir, time.Now())
+// pruneOldData drops usage history past the retention period and memory
+// deletions past the trash retention.
+func pruneOldData(cfg Config, st *store.Store) {
+	if err := st.Prune(cfg.RetentionDays); err != nil {
+		log.Printf("[prune] Error: %v", err)
+	}
+	removed, err := memory.PruneTrash(cfg.ClaudeDir, time.Now())
 	if err != nil {
 		log.Printf("[trash] prune failed: %v", err)
 		return
@@ -553,16 +552,12 @@ func attachForecasts(evt map[string]interface{}, usage *api.UsageResponse, fcSvc
 // forecast package doesn't import internal/store directly.
 type storeAdapter struct{ st *store.Store }
 
-func (a *storeAdapter) GetWindowSnapshots(gauge, resetAt string, since time.Time) ([]forecast.StoreSnapshot, error) {
+func (a *storeAdapter) GetWindowSnapshots(gauge, resetAt string, since time.Time) ([]forecast.Snapshot, error) {
 	rows, err := a.st.GetWindowSnapshots(gauge, resetAt, since)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]forecast.StoreSnapshot, len(rows))
-	for i, r := range rows {
-		out[i] = forecast.StoreSnapshot{Time: r.Time, U: r.U}
-	}
-	return out, nil
+	return toForecastSnapshots(rows), nil
 }
 
 func (a *storeAdapter) GetCompletedSessions(gauge string, before time.Time, limit int) ([]forecast.StoreSession, error) {
@@ -572,17 +567,21 @@ func (a *storeAdapter) GetCompletedSessions(gauge string, before time.Time, limi
 	}
 	out := make([]forecast.StoreSession, len(rows))
 	for i, r := range rows {
-		snaps := make([]forecast.StoreSnapshot, len(r.Snapshots))
-		for j, sn := range r.Snapshots {
-			snaps[j] = forecast.StoreSnapshot{Time: sn.Time, U: sn.U}
-		}
 		out[i] = forecast.StoreSession{
 			ResetAt:   r.ResetAt,
 			UFinal:    r.UFinal,
-			Snapshots: snaps,
+			Snapshots: toForecastSnapshots(r.Snapshots),
 		}
 	}
 	return out, nil
+}
+
+func toForecastSnapshots(rows []store.ForecastSnapshot) []forecast.Snapshot {
+	out := make([]forecast.Snapshot, len(rows))
+	for i, r := range rows {
+		out[i] = forecast.Snapshot(r)
+	}
+	return out
 }
 
 func buildUsageEvent(usage *api.UsageResponse) map[string]interface{} {
@@ -594,18 +593,15 @@ func buildUsageEvent(usage *api.UsageResponse) map[string]interface{} {
 		"session_reset_at": usage.SessionResetAt,
 		"weekly_reset_at":  usage.WeeklyResetAt,
 	}
-	if usage.WeeklySonnetPct != nil {
-		evt["weekly_sonnet_pct"] = *usage.WeeklySonnetPct
-		evt["weekly_sonnet_reset"] = formatDuration(api.ParseResetDuration(usage.WeeklySonnetReset))
+	addWindow := func(name string, pct *float64, resetAt string) {
+		if pct != nil {
+			evt[name+"_pct"] = *pct
+			evt[name+"_reset"] = formatDuration(api.ParseResetDuration(resetAt))
+		}
 	}
-	if usage.WeeklyOpusPct != nil {
-		evt["weekly_opus_pct"] = *usage.WeeklyOpusPct
-		evt["weekly_opus_reset"] = formatDuration(api.ParseResetDuration(usage.WeeklyOpusReset))
-	}
-	if usage.WeeklyDesignPct != nil {
-		evt["weekly_design_pct"] = *usage.WeeklyDesignPct
-		evt["weekly_design_reset"] = formatDuration(api.ParseResetDuration(usage.WeeklyDesignReset))
-	}
+	addWindow("weekly_sonnet", usage.WeeklySonnetPct, usage.WeeklySonnetReset)
+	addWindow("weekly_opus", usage.WeeklyOpusPct, usage.WeeklyOpusReset)
+	addWindow("weekly_design", usage.WeeklyDesignPct, usage.WeeklyDesignReset)
 	if len(usage.WeeklyScoped) > 0 {
 		scoped := make([]map[string]interface{}, 0, len(usage.WeeklyScoped))
 		for _, s := range usage.WeeklyScoped {

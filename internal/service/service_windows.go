@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/fabioconcina/claumon/internal/quarantine"
 )
 
 func startupDir() string {
@@ -23,7 +25,7 @@ func vbsPath() string {
 // Install creates a VBScript in the Startup folder that launches claumon
 // hidden (no console window). No admin privileges required.
 func Install(execPath string) error {
-	clearMarkOfTheWeb(execPath)
+	quarantine.Clear(execPath)
 
 	// VBScript launches the exe hidden (0 = hidden window)
 	script := fmt.Sprintf("CreateObject(\"WScript.Shell\").Run \"%s\", 0, False\r\n", execPath)
@@ -84,7 +86,7 @@ func Restart() error {
 	// Re-read the VBS to find the exe path and clear MotW
 	if data, err := os.ReadFile(path); err == nil {
 		if execPath := extractVBSPath(string(data)); execPath != "" {
-			clearMarkOfTheWeb(execPath)
+			quarantine.Clear(execPath)
 		}
 	}
 
@@ -150,12 +152,6 @@ func waitForPortFree(port int, timeout time.Duration) {
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-}
-
-// clearMarkOfTheWeb removes the Zone.Identifier alternate data stream
-// that Windows applies to downloaded files.
-func clearMarkOfTheWeb(path string) {
-	os.Remove(path + ":Zone.Identifier")
 }
 
 // extractVBSPath pulls the exe path from the VBS script content.

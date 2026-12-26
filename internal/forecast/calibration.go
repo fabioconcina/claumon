@@ -21,58 +21,21 @@ import (
 // first run is handled by the caller (sigma=0 -> no correction in FitPrior).
 func CalibrateSigmaSession(sessions []Session, prior Prior, cfg Config, forecastsPerSession int, minHorizon time.Duration) Calibration {
 	cfg = cfg.withDefaults()
-	if forecastsPerSession <= 0 {
-		forecastsPerSession = 6
-	}
-	if minHorizon <= 0 {
-		minHorizon = 30 * time.Minute
-	}
 
-	type pair struct{ delta, eSq float64 }
-	var samples []pair
-
+	var deltas, eSqs []float64
 	for _, s := range sessions {
-		if len(s.Snapshots) < 3 || s.DurationHours <= 0 {
+		if s.DurationHours <= 0 {
 			continue
 		}
-		tStart := s.Snapshots[0].Time
-		earliest := tStart.Add(cfg.TauRecent)
-		latest := s.Reset.Add(-minHorizon)
-		if !latest.After(earliest) {
-			continue
-		}
-
-		for k := 0; k < forecastsPerSession; k++ {
-			frac := (float64(k) + 0.5) / float64(forecastsPerSession)
-			tf := earliest.Add(time.Duration(frac * float64(latest.Sub(earliest))))
-
-			recent := filterRecent(s.Snapshots, tf, cfg.TauRecent)
-			if len(recent) < 3 {
-				continue
-			}
-			uAtTf, ok := interpAt(s.Snapshots, tf)
-			if !ok {
-				continue
-			}
-			post := EstimatePosterior(recent, prior)
-			delta := s.Reset.Sub(tf).Hours()
-			if delta <= 0 {
-				continue
-			}
-			fHat := uAtTf + post.RHat*delta
-			e := s.UFinal - fHat
-			samples = append(samples, pair{delta: delta, eSq: e * e})
+		for _, p := range replaySession(s, prior, cfg, forecastsPerSession, minHorizon) {
+			e := s.UFinal - (p.u + p.post.RHat*p.deltaH)
+			deltas = append(deltas, p.deltaH)
+			eSqs = append(eSqs, e*e)
 		}
 	}
 
-	if len(samples) < 2 {
+	if len(deltas) < 2 {
 		return Calibration{SigmaSessionSq: cfg.VarianceEps}
-	}
-	deltas := make([]float64, len(samples))
-	eSqs := make([]float64, len(samples))
-	for i, p := range samples {
-		deltas[i] = p.delta
-		eSqs[i] = p.eSq
 	}
 	// aHat is the linear coefficient (path noise per hour). bHat is the
 	// quadratic coefficient: the historical-average rate variance per hour^2.
@@ -89,6 +52,89 @@ func CalibrateSigmaSession(sessions []Session, prior Prior, cfg Config, forecast
 		bHat = 0
 	}
 	return Calibration{SigmaSessionSq: aHat, BarTauSq: bHat}
+}
+
+// Replay sampling defaults, shared by calibration, diagnostics and the
+// benchmark so their forecast points line up.
+const (
+	DefaultReplaysPerSession = 6
+	DefaultReplayMinHorizon  = 30 * time.Minute
+)
+
+// ReplayTimes returns the forecast times at which a completed session is
+// replayed: perSession points spread uniformly between the first snapshot plus
+// tauRecent and minHorizon before the reset. Non-positive perSession and
+// minHorizon take the defaults. Returns nil for sessions with fewer than 3
+// snapshots or no room for a replay.
+func ReplayTimes(s Session, tauRecent time.Duration, perSession int, minHorizon time.Duration) []time.Time {
+	if perSession <= 0 {
+		perSession = DefaultReplaysPerSession
+	}
+	if minHorizon <= 0 {
+		minHorizon = DefaultReplayMinHorizon
+	}
+	if len(s.Snapshots) < 3 {
+		return nil
+	}
+	earliest := s.Snapshots[0].Time.Add(tauRecent)
+	latest := s.Reset.Add(-minHorizon)
+	if !latest.After(earliest) {
+		return nil
+	}
+	times := make([]time.Time, perSession)
+	for k := range times {
+		frac := (float64(k) + 0.5) / float64(perSession)
+		times[k] = earliest.Add(time.Duration(frac * float64(latest.Sub(earliest))))
+	}
+	return times
+}
+
+// replayPoint is the forecaster's state at one replayed forecast time.
+type replayPoint struct {
+	at     time.Time
+	u      float64 // utilization at that time
+	post   Posterior
+	deltaH float64 // hours left until the reset
+}
+
+// replaySession re-estimates the rate at each of the session's replay times,
+// skipping times with fewer than 3 snapshots in the recency window.
+func replaySession(s Session, prior Prior, cfg Config, perSession int, minHorizon time.Duration) []replayPoint {
+	var points []replayPoint
+	for _, tf := range ReplayTimes(s, cfg.TauRecent, perSession, minHorizon) {
+		recent := filterRecent(s.Snapshots, tf, cfg.TauRecent)
+		if len(recent) < 3 {
+			continue
+		}
+		u, ok := InterpAt(s.Snapshots, tf)
+		if !ok {
+			continue
+		}
+		points = append(points, replayPoint{
+			at:     tf,
+			u:      u,
+			post:   EstimatePosterior(recent, prior),
+			deltaH: s.Reset.Sub(tf).Hours(),
+		})
+	}
+	return points
+}
+
+// Fit runs the two-pass fit of one gauge: prior without path-noise correction,
+// noise calibration using that prior, then the prior again with the calibrated
+// noise. The spec calls out this loose coupling and says the daily refit cycle
+// converges quickly; one extra pass is enough. ok is false when there is not
+// enough history to fit.
+func Fit(sessions []Session, cfg Config) (prior Prior, cal Calibration, ok bool) {
+	prior, ok = FitPrior(sessions, 0, cfg.VarianceEps)
+	if !ok {
+		return prior, Calibration{}, false
+	}
+	cal = CalibrateSigmaSession(sessions, prior, cfg, DefaultReplaysPerSession, DefaultReplayMinHorizon)
+	if corrected, ok := FitPrior(sessions, cal.SigmaSessionSq, cfg.VarianceEps); ok {
+		prior = corrected
+	}
+	return prior, cal, true
 }
 
 // fitNoiseRegression fits z = a*x + b*x^2 with no intercept by weighted least
@@ -134,10 +180,10 @@ func fitNoiseRegression(xs, zs []float64) (float64, float64) {
 	return aHat, bHat
 }
 
-// interpAt returns u at time tf by linear interpolation between adjacent
+// InterpAt returns u at time tf by linear interpolation between adjacent
 // snapshots, or by clipping to the nearest endpoint when tf is outside the
 // range. ok=false if there are no snapshots.
-func interpAt(snaps []Snapshot, tf time.Time) (float64, bool) {
+func InterpAt(snaps []Snapshot, tf time.Time) (float64, bool) {
 	if len(snaps) == 0 {
 		return 0, false
 	}

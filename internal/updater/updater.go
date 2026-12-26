@@ -15,6 +15,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/fabioconcina/claumon/internal/quarantine"
 )
 
 const (
@@ -205,7 +207,7 @@ func Update(rel *Release) (string, error) {
 
 	// On macOS, remove quarantine/provenance attributes so Gatekeeper
 	// doesn't kill the new binary.
-	clearQuarantine(execPath)
+	quarantine.Clear(execPath)
 
 	// Clean up old binary (best effort, may fail on Windows while running)
 	os.Remove(oldPath)

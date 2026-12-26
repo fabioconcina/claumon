@@ -1,6 +1,7 @@
 package forecast
 
 import (
+	"encoding/binary"
 	"hash/fnv"
 	"math"
 	"math/rand"
@@ -231,33 +232,18 @@ func percentile(sorted []float64, p float64, totalN int) float64 {
 func seedFrom(now, reset time.Time, uNow float64, post Posterior, cal Calibration, thr float64) int64 {
 	h := fnv.New64a()
 	var buf [8]byte
-	putI64(&buf, now.UnixNano())
-	h.Write(buf[:])
-	putI64(&buf, reset.UnixNano())
-	h.Write(buf[:])
-	putU64(&buf, math.Float64bits(uNow))
-	h.Write(buf[:])
-	putU64(&buf, math.Float64bits(post.RHat))
-	h.Write(buf[:])
-	putU64(&buf, math.Float64bits(post.TauPostSq))
-	h.Write(buf[:])
-	putU64(&buf, math.Float64bits(cal.SigmaSessionSq))
-	h.Write(buf[:])
-	putU64(&buf, math.Float64bits(cal.BarTauSq))
-	h.Write(buf[:])
-	putU64(&buf, math.Float64bits(thr))
-	h.Write(buf[:])
+	for _, v := range []uint64{
+		uint64(now.UnixNano()),
+		uint64(reset.UnixNano()),
+		math.Float64bits(uNow),
+		math.Float64bits(post.RHat),
+		math.Float64bits(post.TauPostSq),
+		math.Float64bits(cal.SigmaSessionSq),
+		math.Float64bits(cal.BarTauSq),
+		math.Float64bits(thr),
+	} {
+		binary.LittleEndian.PutUint64(buf[:], v)
+		h.Write(buf[:])
+	}
 	return int64(h.Sum64())
-}
-
-func putI64(buf *[8]byte, v int64) {
-	for i := 0; i < 8; i++ {
-		buf[i] = byte(v >> (8 * i))
-	}
-}
-
-func putU64(buf *[8]byte, v uint64) {
-	for i := 0; i < 8; i++ {
-		buf[i] = byte(v >> (8 * i))
-	}
 }

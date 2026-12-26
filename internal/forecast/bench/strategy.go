@@ -44,16 +44,11 @@ type fitState struct {
 	sdU   float64 // sd of final utilization (climatology spread)
 }
 
-// fitStandard runs the live two-pass fit: prior (sigma=0), calibrate, refit
-// prior with the sigma correction - exactly what Service.Refit does.
+// fitStandard runs the live two-pass fit (exactly what Service.Refit does) and
+// adds the climatology moments.
 func fitStandard(train []forecast.Session, cfg forecast.Config) fitState {
 	var st fitState
-	prior, ok := forecast.FitPrior(train, 0, cfg.VarianceEps)
-	if ok {
-		cal := forecast.CalibrateSigmaSession(train, prior, cfg, 6, 30*time.Minute)
-		if p2, ok2 := forecast.FitPrior(train, cal.SigmaSessionSq, cfg.VarianceEps); ok2 {
-			prior = p2
-		}
+	if prior, cal, ok := forecast.Fit(train, cfg); ok {
 		st.prior = prior
 		st.cal = cal
 	}

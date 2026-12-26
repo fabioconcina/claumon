@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -83,11 +84,34 @@ type jsonlLine struct {
 	Title string `json:"title,omitempty"`
 }
 
-// newSessionScanner creates a scanner for reading JSONL session files with a 2MB line limit.
-func newSessionScanner(f *os.File) *bufio.Scanner {
-	s := bufio.NewScanner(f)
-	s.Buffer(make([]byte, 0, 256*1024), 10*1024*1024) // 10MB: Claude sessions can have very large tool-result lines
-	return s
+// maxLineBytes caps a JSONL line: Claude sessions can have very large
+// tool-result lines.
+const maxLineBytes = 10 * 1024 * 1024
+
+// forEachEntry calls fn for every line of a session JSONL that parses, and
+// skips the others. The returned error means reading stopped early, e.g. at a
+// line over maxLineBytes; the entries before it have been passed to fn.
+func forEachEntry(r io.Reader, fn func(entry *jsonlLine)) error {
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(make([]byte, 0, 256*1024), maxLineBytes)
+	for scanner.Scan() {
+		var entry jsonlLine
+		if err := json.Unmarshal(scanner.Bytes(), &entry); err != nil {
+			continue
+		}
+		fn(&entry)
+	}
+	return scanner.Err()
+}
+
+// sessionIDFromPath returns the session ID a JSONL file is named after.
+func sessionIDFromPath(path string) string {
+	return strings.TrimSuffix(filepath.Base(path), ".jsonl")
+}
+
+// roundCost rounds a USD cost to four decimals.
+func roundCost(usd float64) float64 {
+	return math.Round(usd*10000) / 10000
 }
 
 func ParseSessionFile(path string) (*SessionSummary, error) {
@@ -98,25 +122,14 @@ func ParseSessionFile(path string) (*SessionSummary, error) {
 	defer f.Close()
 
 	summary := &SessionSummary{
-		ID: strings.TrimSuffix(filepath.Base(path), ".jsonl"),
+		ID: sessionIDFromPath(path),
 	}
-
-	scanner := newSessionScanner(f)
 
 	var firstUserMsg string
 	var responses responseLog
 
-	for scanner.Scan() {
-		line := scanner.Bytes()
-		if len(line) == 0 {
-			continue
-		}
-
-		var entry jsonlLine
-		if err := json.Unmarshal(line, &entry); err != nil {
-			continue
-		}
-
+	// A read error doesn't fail the session: everything before it is valid.
+	_ = forEachEntry(f, func(entry *jsonlLine) {
 		ts := entry.Timestamp
 		if !ts.IsZero() {
 			if summary.StartTime.IsZero() || ts.Before(summary.StartTime) {
@@ -143,7 +156,7 @@ func ParseSessionFile(path string) (*SessionSummary, error) {
 					summary.Model = entry.Message.Model
 				}
 				if u := entry.Message.Usage; u != nil {
-					responses.add(&entry)
+					responses.add(entry)
 					summary.ContextLength = u.InputTokens + u.CacheReadInputTokens + u.CacheCreationInputTokens
 				}
 				if !summary.HasFileEdits && hasFileEditTool(entry.Message.Content) {
@@ -156,18 +169,14 @@ func ParseSessionFile(path string) (*SessionSummary, error) {
 				firstUserMsg = extractText(entry.Message.Content)
 			}
 		}
-	}
+	})
 
-	// Price each response at its own model: a session can switch models.
-	var cost float64
-	for _, r := range responses.entries {
-		summary.InputTokens += r.Input
-		summary.OutputTokens += r.Output
-		summary.CacheReadTokens += r.CacheRead
-		summary.CacheCreateTokens += r.CacheCreate
-		cost += costFor(r.Model, r.Input, r.Output, r.CacheRead, r.CacheCreate, r.CacheCreate1h)
-	}
-	summary.EstimatedCostUSD = math.Round(cost*10000) / 10000
+	total := responses.total()
+	summary.InputTokens = total.InputTokens
+	summary.OutputTokens = total.OutputTokens
+	summary.CacheReadTokens = total.CacheReadTokens
+	summary.CacheCreateTokens = total.CacheCreateTokens
+	summary.EstimatedCostUSD = roundCost(total.CostUSD)
 
 	// Fallback title: first user message, stripped of XML tags, truncated
 	if summary.Title == "" && firstUserMsg != "" {
@@ -176,8 +185,6 @@ func ParseSessionFile(path string) (*SessionSummary, error) {
 
 	summary.CacheEfficiency = cacheEfficiency(summary)
 	summary.WasteFlags = detectWaste(summary)
-	// Don't fail the whole session on scanner errors (e.g. lines exceeding buffer).
-	// We still have valid data from everything parsed before the error.
 	return summary, nil
 }
 
@@ -264,29 +271,10 @@ func enumerateFiles(claudeDir string) (sessions, subagents []sessionFile, err er
 		projPath := filepath.Join(projectsDir, projEntry.Name())
 		projName := memory.DecodePath(projEntry.Name())
 
-		matches, err := filepath.Glob(filepath.Join(projPath, "*.jsonl"))
-		if err != nil {
-			continue
-		}
-		for _, f := range matches {
-			info, err := os.Stat(f)
-			if err != nil {
-				continue
-			}
-			sessions = append(sessions, sessionFile{path: f, project: projName, modTime: info.ModTime(), size: info.Size()})
-		}
-
-		subMatches, err := filepath.Glob(filepath.Join(projPath, "*", "subagents", "*.jsonl"))
-		if err != nil {
-			continue
-		}
-		for _, f := range subMatches {
-			info, err := os.Stat(f)
-			if err != nil {
-				continue
-			}
-			parent := filepath.Base(filepath.Dir(filepath.Dir(f)))
-			subagents = append(subagents, sessionFile{path: f, project: projName, parent: parent, modTime: info.ModTime(), size: info.Size()})
+		sessions = append(sessions, globSessionFiles(filepath.Join(projPath, "*.jsonl"), projName)...)
+		for _, f := range globSessionFiles(filepath.Join(projPath, "*", "subagents", "*.jsonl"), projName) {
+			f.parent = filepath.Base(filepath.Dir(filepath.Dir(f.path)))
+			subagents = append(subagents, f)
 		}
 	}
 
@@ -302,53 +290,42 @@ func enumerateFiles(claudeDir string) (sessions, subagents []sessionFile, err er
 	return sessions, subagents, nil
 }
 
-// subagentUsage is the token usage and cost of one subagent transcript.
-type subagentUsage struct {
-	InputTokens       int
-	OutputTokens      int
-	CacheReadTokens   int
-	CacheCreateTokens int
-	CostUSD           float64 // unrounded, each response priced at its own model
+// globSessionFiles returns the files matching pattern, tagged with project.
+// Files that cannot be read are skipped.
+func globSessionFiles(pattern, project string) []sessionFile {
+	matches, err := filepath.Glob(pattern)
+	if err != nil {
+		return nil
+	}
+	var files []sessionFile
+	for _, path := range matches {
+		info, err := os.Stat(path)
+		if err != nil {
+			continue
+		}
+		files = append(files, sessionFile{path: path, project: project, modTime: info.ModTime(), size: info.Size()})
+	}
+	return files
 }
 
 // subagentCache memoizes parseSubagentUsage results.
-var subagentCache = newFileCache[subagentUsage]()
+var subagentCache = newFileCache[usageTotal]()
 
-// parseSubagentUsage sums the API responses of a subagent transcript. Each
-// response is priced at the model that produced it, since subagents often run
-// on a different model than their parent session.
-func parseSubagentUsage(path string) (subagentUsage, error) {
+// parseSubagentUsage sums the API responses of a subagent transcript.
+func parseSubagentUsage(path string) (usageTotal, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return subagentUsage{}, fmt.Errorf("opening subagent file: %w", err)
+		return usageTotal{}, fmt.Errorf("opening subagent file: %w", err)
 	}
 	defer f.Close()
 
 	var responses responseLog
-	scanner := newSessionScanner(f)
-	for scanner.Scan() {
-		line := scanner.Bytes()
-		if len(line) == 0 {
-			continue
-		}
-		var entry jsonlLine
-		if err := json.Unmarshal(line, &entry); err != nil {
-			continue
-		}
+	_ = forEachEntry(f, func(entry *jsonlLine) { // keep what was read before an error
 		if entry.Type == "assistant" {
-			responses.add(&entry)
+			responses.add(entry)
 		}
-	}
-
-	var u subagentUsage
-	for _, r := range responses.entries {
-		u.InputTokens += r.Input
-		u.OutputTokens += r.Output
-		u.CacheReadTokens += r.CacheRead
-		u.CacheCreateTokens += r.CacheCreate
-		u.CostUSD += costFor(r.Model, r.Input, r.Output, r.CacheRead, r.CacheCreate, r.CacheCreate1h)
-	}
-	return u, nil
+	})
+	return responses.total(), nil
 }
 
 // subagentsByParent groups subagent transcripts by the ID of their parent session.
@@ -379,7 +356,7 @@ func addSubagents(s *SessionSummary, subagents []sessionFile) {
 		s.CacheCreateTokens += u.CacheCreateTokens
 		cost += u.CostUSD
 	}
-	s.EstimatedCostUSD = math.Round(cost*10000) / 10000
+	s.EstimatedCostUSD = roundCost(cost)
 	s.CacheEfficiency = cacheEfficiency(s)
 	s.WasteFlags = detectWaste(s)
 }
@@ -422,7 +399,7 @@ func parseSessionFiles(files []sessionFile, subagents map[string][]sessionFile) 
 		}
 		s := val // copy out of the cache before mutating
 		s.Project = f.project
-		addSubagents(&s, subagents[strings.TrimSuffix(filepath.Base(f.path), ".jsonl")])
+		addSubagents(&s, subagents[s.ID])
 		sessions = append(sessions, &s)
 	}
 	return sessions
@@ -479,23 +456,11 @@ func ParseSessionDetail(path string) ([]SessionMessage, error) {
 	defer f.Close()
 
 	var messages []SessionMessage
-	scanner := newSessionScanner(f)
-
-	for scanner.Scan() {
-		line := scanner.Bytes()
-		if len(line) == 0 {
-			continue
-		}
-
-		var entry jsonlLine
-		if err := json.Unmarshal(line, &entry); err != nil {
-			continue
-		}
-
+	err = forEachEntry(f, func(entry *jsonlLine) {
 		switch entry.Type {
 		case "user":
 			if entry.Message == nil {
-				continue
+				return
 			}
 			// Attach tool_results to the matching tool_use on the most
 			// recent preceding assistant message, and drop this user entry
@@ -515,7 +480,7 @@ func ParseSessionDetail(path string) ([]SessionMessage, error) {
 				}
 			}
 			if hasOnlyToolResults(entry.Message.Content) {
-				continue
+				return
 			}
 			msg := SessionMessage{
 				Type:      "user",
@@ -529,7 +494,7 @@ func ParseSessionDetail(path string) ([]SessionMessage, error) {
 
 		case "assistant":
 			if entry.Message == nil {
-				continue
+				return
 			}
 			msg := SessionMessage{
 				Type:      "assistant",
@@ -550,13 +515,12 @@ func ParseSessionDetail(path string) ([]SessionMessage, error) {
 			// visible content — Claude Code persists only the signature,
 			// not the thinking text).
 			if msg.Text == "" && len(msg.ToolCalls) == 0 && msg.Thinking == "" {
-				continue
+				return
 			}
 			messages = append(messages, msg)
 		}
-	}
-
-	if err := scanner.Err(); err != nil {
+	})
+	if err != nil {
 		return nil, fmt.Errorf("scanning session detail: %w", err)
 	}
 	return messages, nil
@@ -613,51 +577,40 @@ func parseFileDaily(path string, countMessages bool) (map[string]*SessionAggrega
 		return b
 	}
 
-	scanner := newSessionScanner(f)
-	for scanner.Scan() {
-		line := scanner.Bytes()
-		if len(line) == 0 {
-			continue
+	_ = forEachEntry(f, func(entry *jsonlLine) { // keep what was read before an error
+		if entry.Timestamp.IsZero() || entry.Message == nil {
+			return
 		}
-		var entry jsonlLine
-		if err := json.Unmarshal(line, &entry); err != nil {
-			continue
+		if entry.Type != "assistant" && entry.Type != "user" {
+			return
 		}
-		if entry.Timestamp.IsZero() {
-			continue
+		if countMessages {
+			getBucket(localDate(entry.Timestamp)).MessageCount++
 		}
-		date := entry.Timestamp.Local().Format("2006-01-02")
-
-		switch entry.Type {
-		case "assistant":
-			if entry.Message == nil {
-				continue
-			}
-			if countMessages {
-				getBucket(date).MessageCount++
-			}
-			responses.add(&entry)
-		case "user":
-			if entry.Message == nil || !countMessages {
-				continue
-			}
-			getBucket(date).MessageCount++
+		if entry.Type == "assistant" {
+			responses.add(entry)
 		}
-	}
+	})
 
 	for _, r := range responses.entries {
-		b := getBucket(r.Time.Local().Format("2006-01-02"))
+		b := getBucket(localDate(r.Time))
 		b.InputTokens += r.Input
 		b.OutputTokens += r.Output
 		b.CacheReadTokens += r.CacheRead
 		b.CacheCreateTokens += r.CacheCreate
-		b.CostUSD += costFor(r.Model, r.Input, r.Output, r.CacheRead, r.CacheCreate, r.CacheCreate1h)
+		b.CostUSD += r.cost()
 	}
 
 	for _, b := range buckets {
-		b.CostUSD = math.Round(b.CostUSD*10000) / 10000
+		b.CostUSD = roundCost(b.CostUSD)
 	}
 	return buckets, nil
+}
+
+// localDate returns the local calendar date of t as "YYYY-MM-DD", the key every
+// per-day bucket uses.
+func localDate(t time.Time) string {
+	return t.Local().Format(time.DateOnly)
 }
 
 // hourlyCache memoizes parseSessionFileHourly results.
@@ -675,29 +628,15 @@ func parseSessionFileHourly(path string) (map[string][24]int, error) {
 
 	buckets := map[string][24]int{}
 	var responses responseLog
-	scanner := newSessionScanner(f)
-	for scanner.Scan() {
-		line := scanner.Bytes()
-		if len(line) == 0 {
-			continue
+	_ = forEachEntry(f, func(entry *jsonlLine) { // keep what was read before an error
+		if entry.Type == "assistant" && !entry.Timestamp.IsZero() {
+			responses.add(entry)
 		}
-		var entry jsonlLine
-		if err := json.Unmarshal(line, &entry); err != nil {
-			continue
-		}
-		if entry.Type != "assistant" || entry.Message == nil || entry.Message.Usage == nil {
-			continue
-		}
-		if entry.Timestamp.IsZero() {
-			continue
-		}
-		responses.add(&entry)
-	}
+	})
 	for _, r := range responses.entries {
-		ts := r.Time.Local()
-		date := ts.Format("2006-01-02")
+		date := localDate(r.Time)
 		hours := buckets[date]
-		hours[ts.Hour()] += r.Input + r.Output + r.CacheRead + r.CacheCreate
+		hours[r.Time.Local().Hour()] += r.Input + r.Output + r.CacheRead + r.CacheCreate
 		buckets[date] = hours
 	}
 	return buckets, nil
@@ -714,7 +653,7 @@ func HourlyTokensToday(claudeDir string) ([24]int, error) {
 	if err != nil {
 		return hours, err
 	}
-	today := time.Now().Local().Format("2006-01-02")
+	today := localDate(time.Now())
 	for _, sf := range append(sessions, subagents...) {
 		buckets, err := hourlyCache.get(sf, parseSessionFileHourly)
 		if err != nil {
@@ -749,7 +688,7 @@ func DiscoverDailyAggregates(claudeDir string) (map[string]SessionAggregate, err
 	perDay := map[string]*acc{}
 
 	for _, f := range append(sessions, subagents...) {
-		parse, sid := ParseSessionFileDaily, strings.TrimSuffix(filepath.Base(f.path), ".jsonl")
+		parse, sid := ParseSessionFileDaily, sessionIDFromPath(f.path)
 		if f.parent != "" {
 			parse, sid = parseSubagentFileDaily, f.parent
 		}
@@ -776,7 +715,7 @@ func DiscoverDailyAggregates(claudeDir string) (map[string]SessionAggregate, err
 	out := make(map[string]SessionAggregate, len(perDay))
 	for date, a := range perDay {
 		a.agg.SessionCount = len(a.sessions)
-		a.agg.CostUSD = math.Round(a.agg.CostUSD*10000) / 10000
+		a.agg.CostUSD = roundCost(a.agg.CostUSD)
 		out[date] = a.agg
 	}
 	return out, nil
@@ -828,25 +767,32 @@ func parseContentBlocks(content json.RawMessage) []contentBlock {
 }
 
 func extractText(content json.RawMessage) string {
-	blocks := parseContentBlocks(content)
+	return joinBlocks(content, func(b contentBlock) string {
+		if b.Type != "text" {
+			return ""
+		}
+		return b.Text
+	})
+}
+
+// joinBlocks joins the non-empty strings pick returns for each content block.
+func joinBlocks(content json.RawMessage, pick func(contentBlock) string) string {
 	var parts []string
-	for _, b := range blocks {
-		if b.Type == "text" && b.Text != "" {
-			parts = append(parts, b.Text)
+	for _, b := range parseContentBlocks(content) {
+		if s := pick(b); s != "" {
+			parts = append(parts, s)
 		}
 	}
 	return strings.Join(parts, "\n")
 }
 
 func extractThinking(content json.RawMessage) string {
-	blocks := parseContentBlocks(content)
-	var parts []string
-	for _, b := range blocks {
-		if b.Type == "thinking" && b.Thinking != "" {
-			parts = append(parts, b.Thinking)
+	return joinBlocks(content, func(b contentBlock) string {
+		if b.Type != "thinking" {
+			return ""
 		}
-	}
-	return strings.Join(parts, "\n")
+		return b.Thinking
+	})
 }
 
 func extractToolCalls(content json.RawMessage) []ToolCall {
@@ -896,24 +842,7 @@ func extractToolResults(content json.RawMessage) map[string]toolResult {
 // normalizeResultContent handles the two shapes tool_result.content can take:
 // a bare string, or an array of {type:"text", text:"..."} blocks.
 func normalizeResultContent(raw json.RawMessage) string {
-	if len(raw) == 0 {
-		return ""
-	}
-	var s string
-	if err := json.Unmarshal(raw, &s); err == nil {
-		return s
-	}
-	var blocks []contentBlock
-	if err := json.Unmarshal(raw, &blocks); err == nil {
-		var parts []string
-		for _, b := range blocks {
-			if b.Text != "" {
-				parts = append(parts, b.Text)
-			}
-		}
-		return strings.Join(parts, "\n")
-	}
-	return ""
+	return joinBlocks(raw, func(b contentBlock) string { return b.Text })
 }
 
 // hasOnlyToolResults reports whether a content payload contains tool_result

@@ -2,6 +2,7 @@ package bench
 
 import (
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"time"
@@ -19,10 +20,10 @@ type Options struct {
 
 func (o Options) withDefaults() Options {
 	if o.PerSession <= 0 {
-		o.PerSession = 6
+		o.PerSession = forecast.DefaultReplaysPerSession
 	}
 	if o.MinHorizon <= 0 {
-		o.MinHorizon = 30 * time.Minute
+		o.MinHorizon = forecast.DefaultReplayMinHorizon
 	}
 	if o.Config.TauRecent == 0 {
 		o.Config = forecast.DefaultConfig()
@@ -72,7 +73,7 @@ type acc struct {
 func (a *acc) add(p Predictive, y float64) {
 	a.sumCRPS += crps(p, y)
 	a.sumPin += meanPinball(p, y)
-	a.sumAbs += abs(p.Mu - y)
+	a.sumAbs += math.Abs(p.Mu - y)
 	a.sumErr += p.Mu - y
 	if covered80(p, y) {
 		a.covered++
@@ -196,20 +197,9 @@ type point struct {
 }
 
 func samplePoints(s forecast.Session, opt Options) []point {
-	if len(s.Snapshots) < 3 {
-		return nil
-	}
-	tStart := s.Snapshots[0].Time
-	earliest := tStart.Add(opt.Config.TauRecent)
-	latest := s.Reset.Add(-opt.MinHorizon)
-	if !latest.After(earliest) {
-		return nil
-	}
 	var pts []point
-	for k := 0; k < opt.PerSession; k++ {
-		frac := (float64(k) + 0.5) / float64(opt.PerSession)
-		tf := earliest.Add(time.Duration(frac * float64(latest.Sub(earliest))))
-		uNow, ok := interpAt(s.Snapshots, tf)
+	for _, tf := range forecast.ReplayTimes(s, opt.Config.TauRecent, opt.PerSession, opt.MinHorizon) {
+		uNow, ok := forecast.InterpAt(s.Snapshots, tf)
 		if !ok {
 			continue
 		}
@@ -230,38 +220,6 @@ func snapshotsUpTo(snaps []forecast.Snapshot, tf time.Time) []forecast.Snapshot 
 		}
 	}
 	return out
-}
-
-func interpAt(snaps []forecast.Snapshot, tf time.Time) (float64, bool) {
-	if len(snaps) == 0 {
-		return 0, false
-	}
-	if !tf.After(snaps[0].Time) {
-		return snaps[0].U, true
-	}
-	last := snaps[len(snaps)-1]
-	if !tf.Before(last.Time) {
-		return last.U, true
-	}
-	for i := 1; i < len(snaps); i++ {
-		if !snaps[i].Time.Before(tf) {
-			a, b := snaps[i-1], snaps[i]
-			total := b.Time.Sub(a.Time).Seconds()
-			if total == 0 {
-				return a.U, true
-			}
-			frac := tf.Sub(a.Time).Seconds() / total
-			return a.U + frac*(b.U-a.U), true
-		}
-	}
-	return last.U, true
-}
-
-func abs(x float64) float64 {
-	if x < 0 {
-		return -x
-	}
-	return x
 }
 
 // ReportSegmented prints each strategy with its per-segment breakdown,

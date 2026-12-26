@@ -6,6 +6,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"github.com/fabioconcina/claumon/internal/quarantine"
 )
 
 const (
@@ -66,7 +68,7 @@ func Install(execPath string) error {
 		return fmt.Errorf("creating log dir: %w", err)
 	}
 
-	clearProvenance(execPath)
+	quarantine.Clear(execPath)
 
 	content, err := plistContent(execPath)
 	if err != nil {
@@ -132,7 +134,7 @@ func Restart() error {
 	data, err := os.ReadFile(path)
 	if err == nil {
 		if execPath := extractExecPath(string(data)); execPath != "" {
-			clearProvenance(execPath)
+			quarantine.Clear(execPath)
 		}
 	}
 
@@ -156,14 +158,6 @@ func RestartCommand() string {
 		return ""
 	}
 	return "launchctl kickstart -k gui/$(id -u)/" + darwinLabel
-}
-
-// clearProvenance removes macOS quarantine/provenance attributes and re-signs
-// the binary so AppleSystemPolicy allows execution.
-func clearProvenance(path string) {
-	exec.Command("xattr", "-d", "com.apple.quarantine", path).Run()
-	exec.Command("xattr", "-d", "com.apple.provenance", path).Run()
-	exec.Command("codesign", "--force", "--sign", "-", path).Run()
 }
 
 // extractExecPath parses the binary path from a launchd plist.

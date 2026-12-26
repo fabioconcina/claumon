@@ -24,22 +24,26 @@ const (
 // layer. Defined here so the forecast package doesn't import internal/store
 // directly (and so tests can stub it out).
 type Store interface {
-	GetWindowSnapshots(gauge, resetAt string, since time.Time) ([]StoreSnapshot, error)
+	GetWindowSnapshots(gauge, resetAt string, since time.Time) ([]Snapshot, error)
 	GetCompletedSessions(gauge string, before time.Time, limit int) ([]StoreSession, error)
 }
 
-// StoreSnapshot mirrors store.ForecastSnapshot. Kept separate so this package
+// StoreSession mirrors store.ForecastSession. Kept separate so this package
 // has no upward dependency on internal/store.
-type StoreSnapshot struct {
-	Time time.Time
-	U    float64
-}
-
-// StoreSession mirrors store.ForecastSession.
 type StoreSession struct {
 	ResetAt   time.Time
 	UFinal    float64
-	Snapshots []StoreSnapshot
+	Snapshots []Snapshot
+}
+
+// SessionsFromStore converts one gauge's stored windows to the model's input.
+func SessionsFromStore(gauge GaugeKind, stored []StoreSession) []Session {
+	hours := durationFor(gauge).Hours()
+	sessions := make([]Session, len(stored))
+	for i, s := range stored {
+		sessions[i] = Session{Reset: s.ResetAt, DurationHours: hours, UFinal: s.UFinal, Snapshots: s.Snapshots}
+	}
+	return sessions
 }
 
 // State is the per-gauge fitted state: prior on r and calibration on path
@@ -74,43 +78,19 @@ func NewService(st Store, cfg Config) *Service {
 // Refit refreshes the prior and calibration for one gauge from the store.
 // Returns false when there is not enough history to fit.
 func (s *Service) Refit(gauge GaugeKind, now time.Time) bool {
-	sessions, err := s.st.GetCompletedSessions(string(gauge), now, 200)
+	stored, err := s.st.GetCompletedSessions(string(gauge), now, 200)
 	if err != nil {
 		log.Printf("[forecast] %s: load completed sessions: %v", gauge, err)
 		return false
 	}
-	fcSessions := make([]Session, 0, len(sessions))
-	dur := durationFor(gauge)
-	for _, sess := range sessions {
-		// FitPrior only needs UFinal and DurationHours; CalibrateSigmaSession
-		// applies its own <3-snapshot filter internally. Keep all sessions
-		// here so the prior gets the widest possible sample.
-		snaps := make([]Snapshot, len(sess.Snapshots))
-		for i, sn := range sess.Snapshots {
-			snaps[i] = Snapshot{Time: sn.Time, U: sn.U}
-		}
-		fcSessions = append(fcSessions, Session{
-			Reset:         sess.ResetAt,
-			DurationHours: dur.Hours(),
-			UFinal:        sess.UFinal,
-			Snapshots:     snaps,
-		})
-	}
-
-	// First-pass prior with sigma=0 (no path-noise correction).
-	prior, ok := FitPrior(fcSessions, 0, s.cfg.VarianceEps)
+	// FitPrior only needs UFinal and DurationHours; CalibrateSigmaSession
+	// applies its own <3-snapshot filter internally. Keep all sessions here so
+	// the prior gets the widest possible sample.
+	sessions := SessionsFromStore(gauge, stored)
+	prior, cal, ok := Fit(sessions, s.cfg)
 	if !ok {
-		log.Printf("[forecast] %s: prior fit skipped (%d usable sessions)", gauge, len(fcSessions))
+		log.Printf("[forecast] %s: prior fit skipped (%d usable sessions)", gauge, len(sessions))
 		return false
-	}
-	// Calibrate sigma using that prior.
-	cal := CalibrateSigmaSession(fcSessions, prior, s.cfg, 6, 30*time.Minute)
-	// Refit the prior with the new sigma to apply the noise correction. The
-	// spec calls out this loose coupling and says the daily refit cycle
-	// converges quickly; one extra pass is enough.
-	prior2, ok := FitPrior(fcSessions, cal.SigmaSessionSq, s.cfg.VarianceEps)
-	if ok {
-		prior = prior2
 	}
 
 	s.mu.Lock()
@@ -166,7 +146,7 @@ func (s *Service) ForecastFor(gauge GaugeKind, resetAt string, uNowPct float64, 
 		Now:         now,
 		Reset:       reset,
 		UNow:        uNow,
-		Snapshots:   storeSnapsToForecast(snaps),
+		Snapshots:   snaps,
 		Prior:       state.Prior,
 		Calibration: state.Calibration,
 		Thresholds:  pctSliceToFraction(thresholdsPct),
@@ -208,8 +188,7 @@ func (s *Service) SampleFor(gauge GaugeKind, resetAt string, uNowPct float64, no
 		log.Printf("[forecast] %s: sample load snapshots: %v", gauge, err)
 		return SamplePayload{}, false
 	}
-	fcSnaps := storeSnapsToForecast(snaps)
-	post := EstimatePosterior(filterRecent(fcSnaps, now, s.cfg.TauRecent), state.Prior)
+	post := EstimatePosterior(filterRecent(snaps, now, s.cfg.TauRecent), state.Prior)
 	deltaT := reset.Sub(now).Hours()
 	rateVar := EffectiveRateVar(post.TauPostSq, state.Calibration.BarTauSq)
 	fc := ProjectForecast(uNow, post.RHat, rateVar, state.Calibration.SigmaSessionSq, deltaT)
@@ -262,8 +241,8 @@ func (s *Service) SampleFor(gauge GaugeKind, resetAt string, uNowPct float64, no
 		effStep = mc.StepHours * float64(stride)
 	}
 
-	obs := make([]ObservedPoint, 0, len(fcSnaps))
-	for _, sn := range fcSnaps {
+	obs := make([]ObservedPoint, 0, len(snaps))
+	for _, sn := range snaps {
 		if sn.Time.Before(tStart) || sn.Time.After(now) {
 			continue
 		}
@@ -289,14 +268,6 @@ func (s *Service) SampleFor(gauge GaugeKind, resetAt string, uNowPct float64, no
 		ETA:          etaToPayload(thresholdPct, eta),
 	}
 	return out, true
-}
-
-func storeSnapsToForecast(ss []StoreSnapshot) []Snapshot {
-	out := make([]Snapshot, len(ss))
-	for i, s := range ss {
-		out[i] = Snapshot{Time: s.Time, U: s.U}
-	}
-	return out
 }
 
 func pctSliceToFraction(pcts []float64) []float64 {

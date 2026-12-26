@@ -35,47 +35,25 @@ func runDiagnostics() {
 		log.Fatalf("gauge must be session or weekly, got %q", *gauge)
 	}
 
-	rows, err := st.GetCompletedSessions(*gauge, time.Now(), *limit)
+	stored, err := (&storeAdapter{st: st}).GetCompletedSessions(*gauge, time.Now(), *limit)
 	if err != nil {
 		log.Fatalf("load sessions: %v", err)
 	}
-	if len(rows) < 2 {
-		log.Fatalf("need at least 2 completed sessions, found %d", len(rows))
+	if len(stored) < 2 {
+		log.Fatalf("need at least 2 completed sessions, found %d", len(stored))
 	}
-
-	dur := forecast.SessionDuration
-	if *gauge == "weekly" {
-		dur = forecast.WeeklyDuration
-	}
-	sessions := make([]forecast.Session, len(rows))
-	for i, r := range rows {
-		snaps := make([]forecast.Snapshot, len(r.Snapshots))
-		for j, sn := range r.Snapshots {
-			snaps[j] = forecast.Snapshot{Time: sn.Time, U: sn.U}
-		}
-		sessions[i] = forecast.Session{
-			Reset:         r.ResetAt,
-			DurationHours: dur.Hours(),
-			UFinal:        r.UFinal,
-			Snapshots:     snaps,
-		}
-	}
+	sessions := forecast.SessionsFromStore(forecast.GaugeKind(*gauge), stored)
 
 	// Fit prior and calibration just as the live service does on refit.
 	fcCfg := forecast.DefaultConfig()
-	prior, ok := forecast.FitPrior(sessions, 0, fcCfg.VarianceEps)
+	prior, cal, ok := forecast.Fit(sessions, fcCfg)
 	if !ok {
 		log.Fatalf("FitPrior: not enough usable sessions")
-	}
-	cal := forecast.CalibrateSigmaSession(sessions, prior, fcCfg, 6, 30*time.Minute)
-	prior2, ok := forecast.FitPrior(sessions, cal.SigmaSessionSq, fcCfg.VarianceEps)
-	if ok {
-		prior = prior2
 	}
 
 	fmt.Printf("gauge=%s sessions=%d mu0=%.4f tau0Sq=%.2e sigmaSessionSq=%.2e barTauSq=%.2e\n\n",
 		*gauge, prior.NSessions, prior.Mu0, prior.Tau0Sq, cal.SigmaSessionSq, cal.BarTauSq)
 
-	d := forecast.Score(sessions, prior, cal, fcCfg, *perSession, 30*time.Minute, *threshold)
+	d := forecast.Score(sessions, prior, cal, fcCfg, *perSession, forecast.DefaultReplayMinHorizon, *threshold)
 	fmt.Print(d.Report())
 }

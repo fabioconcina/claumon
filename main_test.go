@@ -15,12 +15,12 @@ import (
 // refit and a rising current window for the forecast itself.
 type fakeForecastStore struct{ now time.Time }
 
-func (s fakeForecastStore) GetWindowSnapshots(_, _ string, since time.Time) ([]forecast.StoreSnapshot, error) {
-	var out []forecast.StoreSnapshot
+func (s fakeForecastStore) GetWindowSnapshots(_, _ string, since time.Time) ([]forecast.Snapshot, error) {
+	var out []forecast.Snapshot
 	for i := 0; i <= 6; i++ {
 		t := s.now.Add(time.Duration(i-6) * 10 * time.Minute)
 		if !t.Before(since) {
-			out = append(out, forecast.StoreSnapshot{Time: t, U: 0.10 + 0.02*float64(i)})
+			out = append(out, forecast.Snapshot{Time: t, U: 0.10 + 0.02*float64(i)})
 		}
 	}
 	return out, nil
@@ -30,9 +30,9 @@ func (s fakeForecastStore) GetCompletedSessions(_ string, _ time.Time, _ int) ([
 	var out []forecast.StoreSession
 	for i, uFinal := range []float64{0.35, 0.50, 0.42, 0.61, 0.28, 0.55} {
 		reset := s.now.Add(-time.Duration(i+1) * 5 * time.Hour)
-		snaps := make([]forecast.StoreSnapshot, 0, 10)
+		snaps := make([]forecast.Snapshot, 0, 10)
 		for j := 0; j <= 9; j++ {
-			snaps = append(snaps, forecast.StoreSnapshot{
+			snaps = append(snaps, forecast.Snapshot{
 				Time: reset.Add(-5*time.Hour + time.Duration(j)*30*time.Minute),
 				U:    uFinal * float64(j) / 9,
 			})

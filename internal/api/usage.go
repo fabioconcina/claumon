@@ -39,28 +39,35 @@ type ScopedWeeklyLimit struct {
 	ResetAt string // RFC3339
 }
 
+// rawWindow is one usage window of the API response.
+type rawWindow struct {
+	Utilization float64 `json:"utilization"`
+	ResetsAt    *string `json:"resets_at"`
+}
+
+// optional returns the window's percent and reset time, or nil and "" when the
+// plan doesn't have this window.
+func (w *rawWindow) optional() (pct *float64, resetAt string) {
+	if w == nil {
+		return nil, ""
+	}
+	return &w.Utilization, deref(w.ResetsAt)
+}
+
+func deref(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}
+
 type rawUsageResponse struct {
-	FiveHour *struct {
-		Utilization float64 `json:"utilization"`
-		ResetsAt    *string `json:"resets_at"`
-	} `json:"five_hour"`
-	SevenDay *struct {
-		Utilization float64 `json:"utilization"`
-		ResetsAt    *string `json:"resets_at"`
-	} `json:"seven_day"`
-	SevenDaySonnet *struct {
-		Utilization float64 `json:"utilization"`
-		ResetsAt    *string `json:"resets_at"`
-	} `json:"seven_day_sonnet"`
-	SevenDayOpus *struct {
-		Utilization float64 `json:"utilization"`
-		ResetsAt    *string `json:"resets_at"`
-	} `json:"seven_day_opus"`
-	SevenDayDesign *struct {
-		Utilization float64 `json:"utilization"`
-		ResetsAt    *string `json:"resets_at"`
-	} `json:"seven_day_omelette"`
-	ExtraUsage *struct {
+	FiveHour       *rawWindow `json:"five_hour"`
+	SevenDay       *rawWindow `json:"seven_day"`
+	SevenDaySonnet *rawWindow `json:"seven_day_sonnet"`
+	SevenDayOpus   *rawWindow `json:"seven_day_opus"`
+	SevenDayDesign *rawWindow `json:"seven_day_omelette"`
+	ExtraUsage     *struct {
 		IsEnabled    bool     `json:"is_enabled"`
 		MonthlyLimit *float64 `json:"monthly_limit"`
 		UsedCredits  *float64 `json:"used_credits"`
@@ -200,49 +207,24 @@ func mapUsageResponse(raw rawUsageResponse, body []byte) *UsageResponse {
 
 	if raw.FiveHour != nil {
 		usage.SessionPercent = raw.FiveHour.Utilization
-		if raw.FiveHour.ResetsAt != nil {
-			usage.SessionResetAt = *raw.FiveHour.ResetsAt
-		}
+		usage.SessionResetAt = deref(raw.FiveHour.ResetsAt)
 	}
 	if raw.SevenDay != nil {
 		usage.WeeklyPercent = raw.SevenDay.Utilization
-		if raw.SevenDay.ResetsAt != nil {
-			usage.WeeklyResetAt = *raw.SevenDay.ResetsAt
-		}
+		usage.WeeklyResetAt = deref(raw.SevenDay.ResetsAt)
 	}
-	if raw.SevenDaySonnet != nil {
-		v := raw.SevenDaySonnet.Utilization
-		usage.WeeklySonnetPct = &v
-		if raw.SevenDaySonnet.ResetsAt != nil {
-			usage.WeeklySonnetReset = *raw.SevenDaySonnet.ResetsAt
-		}
-	}
-	if raw.SevenDayOpus != nil {
-		v := raw.SevenDayOpus.Utilization
-		usage.WeeklyOpusPct = &v
-		if raw.SevenDayOpus.ResetsAt != nil {
-			usage.WeeklyOpusReset = *raw.SevenDayOpus.ResetsAt
-		}
-	}
-	if raw.SevenDayDesign != nil {
-		v := raw.SevenDayDesign.Utilization
-		usage.WeeklyDesignPct = &v
-		if raw.SevenDayDesign.ResetsAt != nil {
-			usage.WeeklyDesignReset = *raw.SevenDayDesign.ResetsAt
-		}
-	}
+	usage.WeeklySonnetPct, usage.WeeklySonnetReset = raw.SevenDaySonnet.optional()
+	usage.WeeklyOpusPct, usage.WeeklyOpusReset = raw.SevenDayOpus.optional()
+	usage.WeeklyDesignPct, usage.WeeklyDesignReset = raw.SevenDayDesign.optional()
 	for _, l := range raw.Limits {
 		if l.Kind != "weekly_scoped" || l.Scope == nil || l.Scope.Model == nil || l.Scope.Model.DisplayName == "" {
 			continue
 		}
-		scoped := ScopedWeeklyLimit{
+		usage.WeeklyScoped = append(usage.WeeklyScoped, ScopedWeeklyLimit{
 			Name:    l.Scope.Model.DisplayName,
 			Percent: l.Percent,
-		}
-		if l.ResetsAt != nil {
-			scoped.ResetAt = *l.ResetsAt
-		}
-		usage.WeeklyScoped = append(usage.WeeklyScoped, scoped)
+			ResetAt: deref(l.ResetsAt),
+		})
 	}
 	if raw.ExtraUsage != nil {
 		usage.ExtraUsageEnabled = raw.ExtraUsage.IsEnabled

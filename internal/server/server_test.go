@@ -20,7 +20,7 @@ import (
 // *forecast.Service so HandleForecastSample runs past its nil guard.
 type emptyForecastStore struct{}
 
-func (emptyForecastStore) GetWindowSnapshots(gauge, resetAt string, since time.Time) ([]forecast.StoreSnapshot, error) {
+func (emptyForecastStore) GetWindowSnapshots(gauge, resetAt string, since time.Time) ([]forecast.Snapshot, error) {
 	return nil, nil
 }
 func (emptyForecastStore) GetCompletedSessions(gauge string, before time.Time, limit int) ([]forecast.StoreSession, error) {

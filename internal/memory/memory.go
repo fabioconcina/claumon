@@ -195,15 +195,11 @@ func RestoreFile(claudeDir, id string) (string, error) {
 	trashMu.Lock()
 	defer trashMu.Unlock()
 	recordDir := filepath.Join(trashRoot(claudeDir), id)
-	data, err := os.ReadFile(filepath.Join(recordDir, "record.json"))
+	record, err := readTrashRecord(recordDir)
 	if err != nil {
-		return "", fmt.Errorf("trash entry not found: %w", err)
+		return "", err
 	}
-	var record trashRecord
-	if err := json.Unmarshal(data, &record); err != nil {
-		return "", fmt.Errorf("invalid trash entry: %w", err)
-	}
-	if record.ID != id || !isRestorableMemoryPath(claudeDir, record.OriginalPath) {
+	if !isRestorableMemoryPath(claudeDir, record.OriginalPath) {
 		return "", fmt.Errorf("invalid trash entry")
 	}
 	if _, err := os.Stat(record.OriginalPath); err == nil {
@@ -226,6 +222,46 @@ func trashRoot(claudeDir string) string {
 	return filepath.Join(claudeDir, ".claumon-trash")
 }
 
+// readTrashRecord reads the metadata of one trash entry. A record whose ID
+// isn't the name of its directory is invalid.
+func readTrashRecord(recordDir string) (trashRecord, error) {
+	data, err := os.ReadFile(filepath.Join(recordDir, "record.json"))
+	if err != nil {
+		return trashRecord{}, fmt.Errorf("trash entry not found: %w", err)
+	}
+	var record trashRecord
+	if err := json.Unmarshal(data, &record); err != nil {
+		return trashRecord{}, fmt.Errorf("invalid trash entry: %w", err)
+	}
+	if record.ID != filepath.Base(recordDir) {
+		return trashRecord{}, fmt.Errorf("invalid trash entry")
+	}
+	return record, nil
+}
+
+// readTrash returns the valid records in the trash, skipping malformed ones.
+// A missing trash directory is an empty trash.
+func readTrash(claudeDir string) ([]trashRecord, error) {
+	root := trashRoot(claudeDir)
+	entries, err := os.ReadDir(root)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var records []trashRecord
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		if record, err := readTrashRecord(filepath.Join(root, entry.Name())); err == nil {
+			records = append(records, record)
+		}
+	}
+	return records, nil
+}
+
 // TrashEntry describes one recoverable deletion for the trash explorer.
 type TrashEntry struct {
 	ID            string `json:"id"`
@@ -246,30 +282,13 @@ func ListTrash(claudeDir string) ([]TrashEntry, error) {
 	trashMu.Lock()
 	defer trashMu.Unlock()
 
-	root := trashRoot(claudeDir)
-	entries, err := os.ReadDir(root)
-	if os.IsNotExist(err) {
-		return []TrashEntry{}, nil
-	}
+	records, err := readTrash(claudeDir)
 	if err != nil {
 		return nil, err
 	}
 
 	out := []TrashEntry{}
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-		recordDir := filepath.Join(root, entry.Name())
-		data, err := os.ReadFile(filepath.Join(recordDir, "record.json"))
-		if err != nil {
-			continue
-		}
-		var record trashRecord
-		if err := json.Unmarshal(data, &record); err != nil || record.ID != entry.Name() {
-			continue
-		}
-
+	for _, record := range records {
 		te := TrashEntry{
 			ID:           record.ID,
 			OriginalPath: record.OriginalPath,
@@ -279,7 +298,7 @@ func ListTrash(claudeDir string) ([]TrashEntry, error) {
 		if deletedAt, err := time.Parse(time.RFC3339Nano, record.DeletedAt); err == nil {
 			te.ExpiresAt = deletedAt.Add(TrashRetention).Format(time.RFC3339Nano)
 		}
-		if body, err := os.ReadFile(filepath.Join(recordDir, "memory.md")); err == nil {
+		if body, err := os.ReadFile(filepath.Join(trashRoot(claudeDir), record.ID, "memory.md")); err == nil {
 			content := string(body)
 			fmName, fmDesc, fmType, mdBody := parseFrontmatter(content)
 			te.Content = content
@@ -317,11 +336,7 @@ func PruneTrash(claudeDir string, now time.Time) (int, error) {
 	trashMu.Lock()
 	defer trashMu.Unlock()
 
-	root := trashRoot(claudeDir)
-	entries, err := os.ReadDir(root)
-	if os.IsNotExist(err) {
-		return 0, nil
-	}
+	records, err := readTrash(claudeDir)
 	if err != nil {
 		return 0, err
 	}
@@ -329,26 +344,14 @@ func PruneTrash(claudeDir string, now time.Time) (int, error) {
 	cutoff := now.Add(-TrashRetention)
 	removed := 0
 	var pruneErr error
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-		recordDir := filepath.Join(root, entry.Name())
-		data, err := os.ReadFile(filepath.Join(recordDir, "record.json"))
-		if err != nil {
-			continue
-		}
-		var record trashRecord
-		if err := json.Unmarshal(data, &record); err != nil || record.ID != entry.Name() {
-			continue
-		}
+	for _, record := range records {
 		deletedAt, err := time.Parse(time.RFC3339Nano, record.DeletedAt)
 		if err != nil || deletedAt.After(cutoff) {
 			continue
 		}
-		if err := os.RemoveAll(recordDir); err != nil {
+		if err := os.RemoveAll(filepath.Join(trashRoot(claudeDir), record.ID)); err != nil {
 			if pruneErr == nil {
-				pruneErr = fmt.Errorf("removing trash entry %s: %w", entry.Name(), err)
+				pruneErr = fmt.Errorf("removing trash entry %s: %w", record.ID, err)
 			}
 			continue
 		}

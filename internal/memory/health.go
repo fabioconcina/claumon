@@ -208,19 +208,11 @@ func scoreSpecificity(body, fullContent string) int {
 
 	// Actionable language — does it tell Claude what to do? (up to 30 pts)
 	actions := len(actionRegex.FindAllString(body, -1))
-	actionScore := actions * 8
-	if actionScore > 30 {
-		actionScore = 30
-	}
-	score += actionScore
+	score += min(actions*8, 30)
 
 	// Scoping — does it say *when* the rule applies? (up to 15 pts)
 	scopes := len(scopeRegex.FindAllString(body, -1))
-	scopeScore := scopes * 8
-	if scopeScore > 15 {
-		scopeScore = 15
-	}
-	score += scopeScore
+	score += min(scopes*8, 15)
 
 	// Structured reasoning: **Why:** and **How to apply:** (up to 20 pts)
 	if whyBlockRegex.MatchString(fullContent) {
@@ -233,11 +225,7 @@ func scoreSpecificity(body, fullContent string) int {
 	// Technical detail — code blocks, inline code (bonus, up to 15 pts)
 	codeBlocks := len(codeBlockRegex.FindAllString(fullContent, -1))
 	inlineCodes := len(inlineCodeRegex.FindAllString(fullContent, -1))
-	codeScore := codeBlocks*8 + inlineCodes*3
-	if codeScore > 15 {
-		codeScore = 15
-	}
-	score += codeScore
+	score += min(codeBlocks*8+inlineCodes*3, 15)
 
 	// Content length: too short is unclear, moderate is good (up to 20 pts)
 	wordCount := len(tokenize(body))
@@ -247,10 +235,7 @@ func scoreSpecificity(body, fullContent string) int {
 		score += 10
 	}
 
-	if score > 100 {
-		score = 100
-	}
-	return score
+	return min(score, 100)
 }
 
 // scoreConnectedness: indexed in MEMORY.md = 100, not indexed = 0.

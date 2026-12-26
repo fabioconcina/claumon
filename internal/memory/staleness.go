@@ -92,17 +92,7 @@ func checkBrokenLinks(files []*MemoryFile) []StalenessAlert {
 
 // checkOrphanedFiles finds memory files not referenced by any MEMORY.md index.
 func checkOrphanedFiles(files []*MemoryFile) []StalenessAlert {
-	// Collect all files referenced by MEMORY.md indexes
-	referenced := make(map[string]bool)
-	for _, f := range files {
-		if f.Category != "auto-memory" {
-			continue
-		}
-		dir := filepath.Dir(f.Path)
-		for _, href := range extractMarkdownLinks(f.Content) {
-			referenced[filepath.Join(dir, href)] = true
-		}
-	}
+	referenced := buildIndexedSet(files)
 
 	var alerts []StalenessAlert
 	for _, f := range files {

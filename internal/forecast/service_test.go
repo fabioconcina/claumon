@@ -9,12 +9,12 @@ import (
 // `since` cutoff the way the real store does so the two service entry points
 // see the same window-relative data.
 type stubStore struct {
-	snaps    []StoreSnapshot
+	snaps    []Snapshot
 	sessions []StoreSession
 }
 
-func (s *stubStore) GetWindowSnapshots(_, _ string, since time.Time) ([]StoreSnapshot, error) {
-	out := make([]StoreSnapshot, 0, len(s.snaps))
+func (s *stubStore) GetWindowSnapshots(_, _ string, since time.Time) ([]Snapshot, error) {
+	out := make([]Snapshot, 0, len(s.snaps))
 	for _, sn := range s.snaps {
 		if !sn.Time.Before(since) {
 			out = append(out, sn)
@@ -41,7 +41,7 @@ func TestSampleForCIMatchesForecastFor(t *testing.T) {
 
 	// Monotone snapshots inside the recency window so both entry points fit the
 	// same posterior regardless of their differing `since` cutoffs.
-	snaps := []StoreSnapshot{
+	snaps := []Snapshot{
 		{Time: now.Add(-30 * time.Minute), U: 0.40},
 		{Time: now.Add(-20 * time.Minute), U: 0.44},
 		{Time: now.Add(-10 * time.Minute), U: 0.47},

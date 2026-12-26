@@ -164,14 +164,7 @@ func (h *Handlers) HandleHeatmap(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handlers) HandleHistory(w http.ResponseWriter, r *http.Request) {
-	days := 14
-	if d := r.URL.Query().Get("days"); d != "" {
-		if n, err := strconv.Atoi(d); err == nil && n > 0 && n <= 90 {
-			days = n
-		}
-	}
-
-	history, err := h.store.GetHistory(days)
+	history, err := h.store.GetHistory(queryInt(r, "days", 14, 90))
 	if err != nil {
 		writeJSONError(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -184,13 +177,7 @@ func (h *Handlers) HandleSessions(w http.ResponseWriter, r *http.Request) {
 	var err error
 
 	if r.URL.Query().Get("range") == "all" {
-		limit := 50
-		if l := r.URL.Query().Get("limit"); l != "" {
-			if n, err := strconv.Atoi(l); err == nil && n > 0 && n <= 500 {
-				limit = n
-			}
-		}
-		sessions, err = parser.DiscoverRecentSessions(h.claudeDir, limit)
+		sessions, err = parser.DiscoverRecentSessions(h.claudeDir, queryInt(r, "limit", 50, 500))
 	} else {
 		sessions, err = parser.DiscoverTodaySessions(h.claudeDir)
 	}
@@ -407,8 +394,9 @@ func (h *Handlers) HandleForecast(w http.ResponseWriter, r *http.Request) {
 //
 // Query: ?gauge=session|weekly (required).
 func (h *Handlers) HandleForecastSample(w http.ResponseWriter, r *http.Request) {
+	unavailable := map[string]interface{}{"available": false, "data": nil}
 	if h.Forecast == nil {
-		writeJSON(w, map[string]interface{}{"available": false, "data": nil})
+		writeJSON(w, unavailable)
 		return
 	}
 	gaugeStr := r.URL.Query().Get("gauge")
@@ -427,7 +415,7 @@ func (h *Handlers) HandleForecastSample(w http.ResponseWriter, r *http.Request) 
 	data := h.latestUsage
 	h.usageMu.RUnlock()
 	if data == nil {
-		writeJSON(w, map[string]interface{}{"available": false, "data": nil})
+		writeJSON(w, unavailable)
 		return
 	}
 
@@ -445,7 +433,7 @@ func (h *Handlers) HandleForecastSample(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	if resetAt == "" {
-		writeJSON(w, map[string]interface{}{"available": false, "data": nil})
+		writeJSON(w, unavailable)
 		return
 	}
 
@@ -467,7 +455,7 @@ func (h *Handlers) HandleForecastSample(w http.ResponseWriter, r *http.Request) 
 
 	sample, ok := h.Forecast.SampleFor(gauge, resetAt, uNowPct, time.Now(), thresholdPct, maxTraj, maxSteps)
 	if !ok {
-		writeJSON(w, map[string]interface{}{"available": false, "data": nil})
+		writeJSON(w, unavailable)
 		return
 	}
 	// The popup re-simulates to draw the trajectory fog, but its headline
@@ -508,6 +496,16 @@ func (h *Handlers) HandleAuthStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	status, msg := h.AuthProvider.Status()
 	writeJSON(w, map[string]string{"status": status, "message": msg})
+}
+
+// queryInt returns the named query parameter, or def when it is missing or not
+// an integer in 1..max.
+func queryInt(r *http.Request, name string, def, max int) int {
+	n, err := strconv.Atoi(r.URL.Query().Get(name))
+	if err != nil || n < 1 || n > max {
+		return def
+	}
+	return n
 }
 
 func setJSONHeaders(w http.ResponseWriter) {
