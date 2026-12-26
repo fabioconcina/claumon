@@ -61,8 +61,8 @@ func Install(execPath string) error {
 }
 
 func Uninstall() error {
-	exec.Command("systemctl", "--user", "stop", linuxServiceName).Run()
-	exec.Command("systemctl", "--user", "disable", linuxServiceName).Run()
+	_ = exec.Command("systemctl", "--user", "stop", linuxServiceName).Run()
+	_ = exec.Command("systemctl", "--user", "disable", linuxServiceName).Run()
 
 	path, err := unitPath()
 	if err != nil {
@@ -71,7 +71,7 @@ func Uninstall() error {
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("removing unit file: %w", err)
 	}
-	exec.Command("systemctl", "--user", "daemon-reload").Run()
+	_ = exec.Command("systemctl", "--user", "daemon-reload").Run()
 	return nil
 }
 

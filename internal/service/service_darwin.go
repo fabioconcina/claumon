@@ -91,7 +91,7 @@ func Uninstall() error {
 	if err != nil {
 		return err
 	}
-	exec.Command("launchctl", "unload", path).Run()
+	_ = exec.Command("launchctl", "unload", path).Run()
 
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("removing plist: %w", err)
@@ -139,7 +139,7 @@ func Restart() error {
 		}
 	}
 
-	exec.Command("launchctl", "unload", path).Run()
+	_ = exec.Command("launchctl", "unload", path).Run()
 	if err := exec.Command("launchctl", "load", path).Run(); err != nil {
 		return fmt.Errorf("reloading plist: %w", err)
 	}

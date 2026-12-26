@@ -101,8 +101,9 @@ func canonicalizeResetAts(db *sql.DB) error {
 		WHERE (session_reset_at != '' AND session_reset_at NOT GLOB '????-??-??T??:??:00Z')
 		   OR (weekly_reset_at  != '' AND weekly_reset_at  NOT GLOB '????-??-??T??:??:00Z')`)
 	if err != nil {
-		return err
+		return fmt.Errorf("querying rows: %w", err)
 	}
+	defer rows.Close()
 	type update struct {
 		id      int64
 		session string
@@ -113,33 +114,34 @@ func canonicalizeResetAts(db *sql.DB) error {
 		var id int64
 		var sess, wk string
 		if err := rows.Scan(&id, &sess, &wk); err != nil {
-			rows.Close()
-			return err
+			return fmt.Errorf("scanning row: %w", err)
 		}
 		updates = append(updates, update{id, NormalizeResetAt(sess), NormalizeResetAt(wk)})
 	}
-	rows.Close()
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("iterating rows: %w", err)
+	}
+	rows.Close() // release the read before writing
 	if len(updates) == 0 {
 		return nil
 	}
 	tx, err := db.Begin()
 	if err != nil {
-		return err
+		return fmt.Errorf("starting transaction: %w", err)
 	}
+	defer tx.Rollback() // no-op after Commit
 	stmt, err := tx.Prepare(`UPDATE usage_snapshots SET session_reset_at = ?, weekly_reset_at = ? WHERE id = ?`)
 	if err != nil {
-		tx.Rollback()
-		return err
+		return fmt.Errorf("preparing update: %w", err)
 	}
 	defer stmt.Close()
 	for _, u := range updates {
 		if _, err := stmt.Exec(u.session, u.weekly, u.id); err != nil {
-			tx.Rollback()
-			return err
+			return fmt.Errorf("updating row %d: %w", u.id, err)
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		return err
+		return fmt.Errorf("committing: %w", err)
 	}
 	log.Printf("[migrate] canonicalized %d reset_at rows", len(updates))
 	return nil

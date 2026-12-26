@@ -89,7 +89,7 @@ func (t *Table) update(models map[string]ModelPricing) {
 
 // cachePath returns ~/.claumon/pricing.json
 func cachePath() string {
-	home, _ := os.UserHomeDir()
+	home, _ := os.UserHomeDir() // main logs a missing home directory at startup
 	return filepath.Join(home, ".claumon", "pricing.json")
 }
 

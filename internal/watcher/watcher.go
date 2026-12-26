@@ -2,6 +2,7 @@ package watcher
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -32,33 +33,41 @@ func New(claudeDir string) (*Watcher, error) {
 	}
 
 	// Watch the claude dir itself (for CLAUDE.md changes)
-	fsw.Add(claudeDir)
+	w.watch(claudeDir)
 
 	// Watch rules dir if it exists
 	rulesDir := filepath.Join(claudeDir, "rules")
 	if _, err := os.Stat(rulesDir); err == nil {
-		fsw.Add(rulesDir)
+		w.watch(rulesDir)
 	}
 
 	// Watch all project directories and their memory subdirs
 	projectsDir := filepath.Join(claudeDir, "projects")
 	if entries, err := os.ReadDir(projectsDir); err == nil {
-		fsw.Add(projectsDir)
+		w.watch(projectsDir)
 		for _, e := range entries {
 			if !e.IsDir() {
 				continue
 			}
 			projDir := filepath.Join(projectsDir, e.Name())
-			fsw.Add(projDir)
+			w.watch(projDir)
 
 			memDir := filepath.Join(projDir, "memory")
 			if _, err := os.Stat(memDir); err == nil {
-				fsw.Add(memDir)
+				w.watch(memDir)
 			}
 		}
 	}
 
 	return w, nil
+}
+
+// watch adds dir to the watch list. A failure (e.g. the inotify watch limit on
+// Linux) only costs live updates for that directory, so it is logged.
+func (w *Watcher) watch(dir string) {
+	if err := w.fsw.Add(dir); err != nil && !errors.Is(err, os.ErrNotExist) {
+		log.Printf("[watcher] Cannot watch %s: %v", dir, err)
+	}
 }
 
 func (w *Watcher) OnSessionChange(fn func(path string)) {
@@ -117,11 +126,11 @@ func (w *Watcher) Start(ctx context.Context) error {
 			// watch before more files land inside it.
 			if event.Op&fsnotify.Create != 0 {
 				if info, err := os.Stat(event.Name); err == nil && info.IsDir() {
-					w.fsw.Add(event.Name)
+					w.watch(event.Name)
 					// Also watch memory subdir if created
 					memDir := filepath.Join(event.Name, "memory")
 					if _, err := os.Stat(memDir); err == nil {
-						w.fsw.Add(memDir)
+						w.watch(memDir)
 					}
 					// Scan for session files that arrived before watch was registered
 					if dirEntries, err := os.ReadDir(event.Name); err == nil {

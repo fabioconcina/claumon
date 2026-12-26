@@ -44,7 +44,7 @@ func Install(execPath string) error {
 
 func Uninstall() error {
 	// Kill any running instance
-	exec.Command("taskkill", "/f", "/im", "claumon.exe").Run()
+	_ = exec.Command("taskkill", "/f", "/im", "claumon.exe").Run()
 
 	if err := os.Remove(vbsPath()); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("removing startup script: %w", err)
@@ -103,7 +103,7 @@ func killOtherInstances() {
 	out, err := exec.Command("tasklist", "/fi", "imagename eq claumon.exe", "/fo", "csv", "/nh").CombinedOutput()
 	if err != nil {
 		// Fallback: kill all (old behavior)
-		exec.Command("taskkill", "/f", "/im", "claumon.exe").Run()
+		_ = exec.Command("taskkill", "/f", "/im", "claumon.exe").Run()
 		return
 	}
 	for _, line := range strings.Split(string(out), "\n") {
@@ -116,7 +116,7 @@ func killOtherInstances() {
 		if err != nil || pid == myPID {
 			continue
 		}
-		exec.Command("taskkill", "/f", "/pid", strconv.Itoa(pid)).Run()
+		_ = exec.Command("taskkill", "/f", "/pid", strconv.Itoa(pid)).Run()
 	}
 }
 

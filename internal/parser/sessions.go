@@ -381,7 +381,7 @@ func parseSummaryByValue(path string) (SessionSummary, error) {
 func parseSessionFileCached(path string) (SessionSummary, error) {
 	info, err := os.Stat(path)
 	if err != nil {
-		return SessionSummary{}, err
+		return SessionSummary{}, fmt.Errorf("reading session file info: %w", err)
 	}
 	return summaryCache.get(
 		sessionFile{path: path, modTime: info.ModTime(), size: info.Size()},

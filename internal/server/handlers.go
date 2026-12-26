@@ -514,11 +514,19 @@ func setJSONHeaders(w http.ResponseWriter) {
 
 func writeJSON(w http.ResponseWriter, data any) {
 	setJSONHeaders(w)
-	json.NewEncoder(w).Encode(data)
+	encodeJSON(w, data)
 }
 
 func writeJSONError(w http.ResponseWriter, msg string, status int) {
 	setJSONHeaders(w)
 	w.WriteHeader(status)
-	json.NewEncoder(w).Encode(map[string]string{"error": msg})
+	encodeJSON(w, map[string]string{"error": msg})
+}
+
+// encodeJSON writes data as the response body. By then the status is sent, so
+// a failure (an unencodable value, or a client that left) can only be logged.
+func encodeJSON(w http.ResponseWriter, data any) {
+	if err := json.NewEncoder(w).Encode(data); err != nil {
+		log.Printf("[server] Failed to write response: %v", err)
+	}
 }

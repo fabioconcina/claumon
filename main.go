@@ -49,7 +49,10 @@ type Config struct {
 }
 
 func defaultConfig() Config {
-	home, _ := os.UserHomeDir()
+	home, err := os.UserHomeDir()
+	if err != nil {
+		log.Printf("[config] No home directory: %v (default paths are relative to the working directory)", err)
+	}
 	return Config{
 		Port:             3131,
 		PollIntervalSecs: 120,
@@ -61,7 +64,8 @@ func defaultConfig() Config {
 }
 
 func loadConfig() Config {
-	cfg := defaultConfig()
+	defaults := defaultConfig()
+	cfg := defaults
 	configPath := filepath.Join(filepath.Dir(cfg.DBPath), "config.json")
 
 	data, err := os.ReadFile(configPath)
@@ -74,7 +78,6 @@ func loadConfig() Config {
 	}
 
 	// Re-apply defaults for zero values
-	defaults := defaultConfig()
 	if cfg.Port == 0 {
 		cfg.Port = defaults.Port
 	}
@@ -153,7 +156,10 @@ func main() {
 	log.Printf("[startup] database opened at %s", cfg.DBPath)
 
 	// Setup HTTP server
-	webContent, _ := fs.Sub(webFS, "web")
+	webContent, err := fs.Sub(webFS, "web")
+	if err != nil {
+		log.Fatalf("[startup] failed to load the embedded dashboard: %v", err)
+	}
 	srv := server.New(cfg.ClaudeDir, st, webContent, cfg.AllowedHosts)
 	srv.Handlers.AuthProvider = provider
 	srv.Handlers.Version = version
@@ -212,7 +218,11 @@ func main() {
 			srv.Broker.SendJSON("memory_changed", map[string]string{"path": path})
 		})
 
-		go w.Start(ctx)
+		go func() {
+			if err := w.Start(ctx); err != nil {
+				log.Printf("[watcher] Stopped with an error: %v", err)
+			}
+		}()
 	}
 
 	// Check GitHub for a newer release shortly after startup, then daily.
@@ -281,7 +291,9 @@ func main() {
 
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer shutdownCancel()
-	httpServer.Shutdown(shutdownCtx)
+	if err := httpServer.Shutdown(shutdownCtx); err != nil {
+		log.Printf("[shutdown] HTTP server did not stop cleanly: %v", err)
+	}
 	log.Printf("[shutdown] bye")
 }
 
@@ -711,8 +723,7 @@ func runUpdate() {
 	fmt.Printf("Updated to %s\n", newVersion)
 
 	// Restart service if installed
-	status, _ := service.Status()
-	if status != "not installed" {
+	if status, err := service.Status(); err != nil || status != "not installed" {
 		fmt.Print("Restarting service... ")
 		if err := service.Restart(); err != nil {
 			fmt.Fprintf(os.Stderr, "failed: %v\n", err)

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	stdhtml "html"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -146,7 +147,7 @@ func TrashFile(claudeDir, path string) (string, error) {
 
 	files, err := DiscoverAll(claudeDir)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("listing memory files: %w", err)
 	}
 	for _, f := range files {
 		if f.Path == path {
@@ -157,7 +158,7 @@ func TrashFile(claudeDir, path string) (string, error) {
 			id := newTrashID()
 			recordDir := filepath.Join(trashRoot(claudeDir), id)
 			if err := os.MkdirAll(recordDir, 0700); err != nil {
-				return "", err
+				return "", fmt.Errorf("creating trash entry: %w", err)
 			}
 
 			indexPath := filepath.Join(filepath.Dir(path), "MEMORY.md")
@@ -172,22 +173,24 @@ func TrashFile(claudeDir, path string) (string, error) {
 			metadata, err := json.MarshalIndent(record, "", "  ")
 			if err != nil {
 				_ = os.RemoveAll(recordDir)
-				return "", err
+				return "", fmt.Errorf("encoding trash entry: %w", err)
 			}
 			if err := os.WriteFile(filepath.Join(recordDir, "record.json"), metadata, 0600); err != nil {
 				_ = os.RemoveAll(recordDir)
-				return "", err
+				return "", fmt.Errorf("writing trash entry: %w", err)
 			}
 
 			trashedPath := filepath.Join(recordDir, "memory.md")
 			if err := os.Rename(path, trashedPath); err != nil {
 				_ = os.RemoveAll(recordDir)
-				return "", err
+				return "", fmt.Errorf("moving memory to trash: %w", err)
 			}
 			// Best effort: if the index cannot be rewritten, the memory itself is
 			// still safely recoverable from trash.
 			if prunedIndex != nil {
-				_ = os.WriteFile(indexPath, prunedIndex, indexMode)
+				if err := os.WriteFile(indexPath, prunedIndex, indexMode); err != nil {
+					log.Printf("[memory] Could not remove the trashed memory from its index: %v", err)
+				}
 			}
 			return id, nil
 		}
@@ -214,16 +217,18 @@ func RestoreFile(claudeDir, id string) (string, error) {
 	if _, err := os.Stat(record.OriginalPath); err == nil {
 		return "", errors.New("cannot restore: destination already exists")
 	} else if !os.IsNotExist(err) {
-		return "", err
+		return "", fmt.Errorf("checking restore destination: %w", err)
 	}
 	if err := os.MkdirAll(filepath.Dir(record.OriginalPath), 0755); err != nil {
-		return "", err
+		return "", fmt.Errorf("creating memory directory: %w", err)
 	}
 	if err := os.Rename(filepath.Join(recordDir, "memory.md"), record.OriginalPath); err != nil {
-		return "", err
+		return "", fmt.Errorf("moving memory out of trash: %w", err)
 	}
 	restoreIndexLines(record.IndexPath, record.RemovedIndexLines)
-	_ = os.RemoveAll(recordDir)
+	if err := os.RemoveAll(recordDir); err != nil {
+		log.Printf("[memory] Could not remove the restored trash entry: %v", err)
+	}
 	return record.OriginalPath, nil
 }
 
@@ -257,7 +262,7 @@ func readTrash(claudeDir string) ([]trashRecord, error) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("reading trash: %w", err)
 	}
 	var records []trashRecord
 	for _, entry := range entries {
@@ -458,7 +463,9 @@ func restoreIndexLines(indexPath string, removed []trashIndexLine) {
 	if err != nil {
 		return
 	}
-	_ = os.WriteFile(indexPath, []byte(strings.Join(lines, "\n")), info.Mode().Perm())
+	if err := os.WriteFile(indexPath, []byte(strings.Join(lines, "\n")), info.Mode().Perm()); err != nil {
+		log.Printf("[memory] Could not put the restored memory back in its index: %v", err)
+	}
 }
 
 func containsLine(lines []string, target string) bool {

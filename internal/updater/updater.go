@@ -191,15 +191,16 @@ func Update(rel *Release) (string, error) {
 
 	if err := os.Rename(execPath, oldPath); err != nil {
 		os.Remove(tmpPath)
-		return "", fmt.Errorf("cannot replace binary at %s (permission denied)", execPath)
+		return "", fmt.Errorf("cannot replace binary at %s: %w", execPath, err)
 	}
 
 	if err := os.Rename(tmpPath, execPath); err != nil {
 		// Rename across filesystems — fall back to copy
 		if copyErr := copyFile(tmpPath, execPath); copyErr != nil {
-			// Restore the old binary
-			os.Rename(oldPath, execPath)
 			os.Remove(tmpPath)
+			if err := os.Rename(oldPath, execPath); err != nil {
+				return "", fmt.Errorf("installing new binary: %w (the old one could not be put back and is at %s: %v)", copyErr, oldPath, err)
+			}
 			return "", fmt.Errorf("installing new binary: %w", copyErr)
 		}
 		os.Remove(tmpPath)
