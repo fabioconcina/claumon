@@ -44,11 +44,7 @@ var localLinkRe = regexp.MustCompile(`href="([^"]*\.md)"`)
 // rewriteLocalLinks converts relative .md links in rendered HTML to vscode:// URLs.
 func rewriteLocalLinks(html, dir string) string {
 	return localLinkRe.ReplaceAllStringFunc(html, func(match string) string {
-		sub := localLinkRe.FindStringSubmatch(match)
-		if len(sub) < 2 {
-			return match
-		}
-		href := sub[1]
+		href := localLinkRe.FindStringSubmatch(match)[1]
 		// Skip already-absolute URLs
 		if strings.HasPrefix(href, "http") || strings.HasPrefix(href, "vscode") {
 			return match

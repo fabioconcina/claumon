@@ -92,7 +92,7 @@ func Load(path string) (Dataset, error) {
 //	linear        constant within-session rate         -> recency should be unbiased
 //	decel         rate decays exponentially with time  -> recency over-predicts
 //	abandonment   active for a while, then rate 0       -> regime switch; idle-detector wins
-//	bursty        alternating active/idle 30-min blocks -> recent slope noisy/biased
+//	bursty        random active/idle 5-min steps        -> recent slope noisy/biased
 //	drift         rate grows across sessions (linear    -> non-stationary; under a
 //	              within each)                              temporal split recency must
 //	                                                        adapt and beat mu0
@@ -154,9 +154,8 @@ func Synthetic(regime string, n int, seed int64) Dataset {
 					r = rate0
 				}
 			case "bursty":
-				// new active/idle draw each 30-min block
-				block := int(tHours / 0.5)
-				if blockActive(rng, block, i, pActive) {
+				// independent active/idle draw at every step
+				if rng.Float64() < pActive {
 					r = rateHigh
 				}
 			case "drift":
@@ -186,12 +185,6 @@ func clampPos(x float64) float64 {
 		return 1e-3
 	}
 	return x
-}
-
-// blockActive returns a deterministic active/idle decision per (session, block)
-// so bursty sessions are reproducible without threading extra rng state.
-func blockActive(rng *rand.Rand, block, session int, p float64) bool {
-	return rng.Float64() < p
 }
 
 // String summarises a dataset.

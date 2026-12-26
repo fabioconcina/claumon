@@ -245,7 +245,3 @@ func (w *Watcher) classifyAndDispatch(path string) {
 		return
 	}
 }
-
-func (w *Watcher) Close() error {
-	return w.fsw.Close()
-}

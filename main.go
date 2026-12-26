@@ -288,10 +288,6 @@ func main() {
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer shutdownCancel()
 	httpServer.Shutdown(shutdownCtx)
-
-	if w != nil {
-		w.Close()
-	}
 	log.Printf("[shutdown] bye")
 }
 

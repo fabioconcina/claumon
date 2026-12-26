@@ -134,7 +134,7 @@ func scoreFile(f *MemoryFile, indexed map[string]bool, indexPathMap map[string]s
 			weightConnectedness*float64(connectedness),
 	)
 
-	suggestions := buildSuggestions(f, body, freshness, structure, specificity, connectedness, indexed, indexPathMap)
+	suggestions := buildSuggestions(f, body, freshness, specificity, indexed, indexPathMap)
 	prompt := buildHealthPrompt(f, suggestions)
 
 	return HealthScore{
@@ -287,7 +287,7 @@ func indexPaths(files []*MemoryFile) map[string]string {
 	return m
 }
 
-func buildSuggestions(f *MemoryFile, body string, freshness, structure, specificity, connectedness int, indexed map[string]bool, indexPathMap map[string]string) []string {
+func buildSuggestions(f *MemoryFile, body string, freshness, specificity int, indexed map[string]bool, indexPathMap map[string]string) []string {
 	var suggestions []string
 	base := filepath.Base(f.Path)
 

@@ -164,17 +164,6 @@ func RunSegmented(strats []Strategy, folds []Fold, opt Options) []StrategyResult
 	return out
 }
 
-// Run returns the overall (pooled) metrics per strategy - the flat view used by
-// the golden tests. It is RunSegmented projected onto the "overall" segment.
-func Run(strats []Strategy, folds []Fold, opt Options) []Metrics {
-	res := RunSegmented(strats, folds, opt)
-	out := make([]Metrics, len(res))
-	for i, r := range res {
-		out[i] = r.overall()
-	}
-	return out
-}
-
 // thresholds computes the median final-utilization (engagement split) and the
 // median forecast horizon (horizon split) over all test points, so the segment
 // boundaries adapt to the dataset (session vs weekly, light vs heavy use).

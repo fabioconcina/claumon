@@ -10,7 +10,6 @@ import (
 
 type Credentials struct {
 	AccessToken      string
-	RefreshToken     string
 	ExpiresAt        int64
 	SubscriptionType string
 	RateLimitTier    string
@@ -18,12 +17,10 @@ type Credentials struct {
 
 type credentialsFile struct {
 	ClaudeAiOauth struct {
-		AccessToken      string   `json:"accessToken"`
-		RefreshToken     string   `json:"refreshToken"`
-		ExpiresAt        int64    `json:"expiresAt"`
-		Scopes           []string `json:"scopes"`
-		SubscriptionType string   `json:"subscriptionType"`
-		RateLimitTier    string   `json:"rateLimitTier"`
+		AccessToken      string `json:"accessToken"`
+		ExpiresAt        int64  `json:"expiresAt"`
+		SubscriptionType string `json:"subscriptionType"`
+		RateLimitTier    string `json:"rateLimitTier"`
 	} `json:"claudeAiOauth"`
 }
 
@@ -62,7 +59,6 @@ func parse(data []byte) (*Credentials, error) {
 
 	return &Credentials{
 		AccessToken:      f.ClaudeAiOauth.AccessToken,
-		RefreshToken:     f.ClaudeAiOauth.RefreshToken,
 		ExpiresAt:        f.ClaudeAiOauth.ExpiresAt,
 		SubscriptionType: f.ClaudeAiOauth.SubscriptionType,
 		RateLimitTier:    f.ClaudeAiOauth.RateLimitTier,

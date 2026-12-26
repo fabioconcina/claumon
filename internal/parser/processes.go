@@ -27,8 +27,7 @@ type PIDInfo struct {
 
 // ProcessStatus holds the live status of a running session process.
 type ProcessStatus struct {
-	PID       int
-	SessionID string
+	PID int
 }
 
 // DiscoverPIDFiles reads ~/.claude/sessions/*.json and returns entries with running PIDs.
@@ -87,10 +86,7 @@ func BuildProcessMap(claudeDir string) map[string]ProcessStatus {
 	pids := DiscoverPIDFiles(claudeDir)
 	m := make(map[string]ProcessStatus, len(pids))
 	for _, p := range pids {
-		m[p.SessionID] = ProcessStatus{
-			PID:       p.PID,
-			SessionID: p.SessionID,
-		}
+		m[p.SessionID] = ProcessStatus{PID: p.PID}
 	}
 	return m
 }

@@ -4,22 +4,17 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
-	"log"
 	"math"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/fabioconcina/claumon/internal/memory"
 	"github.com/fabioconcina/claumon/internal/pricing"
 )
-
-// warnedModels tracks models we've already warned about to avoid log spam.
-var warnedModels sync.Map
 
 // pricingTable is the shared pricing table, set via SetPricingTable.
 // If nil, a zero-cost fallback is used (should not happen in practice).
@@ -77,7 +72,6 @@ type ToolCall struct {
 type jsonlLine struct {
 	Type      string    `json:"type"`
 	Timestamp time.Time `json:"timestamp"`
-	SessionID string    `json:"sessionId"`
 	CWD       string    `json:"cwd"`
 	Message   *struct {
 		ID      string          `json:"id"`
@@ -131,10 +125,6 @@ func ParseSessionFile(path string) (*SessionSummary, error) {
 			if ts.After(summary.LastActivity) {
 				summary.LastActivity = ts
 			}
-		}
-
-		if entry.SessionID != "" && summary.ID == "" {
-			summary.ID = entry.SessionID
 		}
 
 		if entry.CWD != "" && summary.CWD == "" {
@@ -204,14 +194,8 @@ func costFor(model string, in, out, cacheRead, cacheCreate, cacheCreate1h int) f
 	if pricingTable == nil {
 		return 0
 	}
-	norm := normalizeModel(model)
-	p, ok := pricingTable.Get(norm)
-	if !ok {
-		if _, warned := warnedModels.LoadOrStore(model, true); !warned {
-			log.Printf("[pricing] Unknown model %q — using sonnet pricing. Update pricing.json?", model)
-		}
-		p, _ = pricingTable.Get("claude-sonnet-5-6")
-	}
+	// normalizeModel only returns models the embedded price table has.
+	p, _ := pricingTable.Get(normalizeModel(model))
 	return float64(in)/1e6*p.Input +
 		float64(out)/1e6*p.Output +
 		float64(cacheRead)/1e6*p.CacheRead +
@@ -219,11 +203,9 @@ func costFor(model string, in, out, cacheRead, cacheCreate, cacheCreate1h int) f
 		float64(cacheCreate1h)/1e6*p.CacheWrite1h
 }
 
+// normalizeModel maps a logged model ID to a key of the pricing table. Unknown
+// models resolve to the latest model of their family, or to Sonnet.
 func normalizeModel(model string) string {
-	if pricingTable == nil {
-		return "claude-sonnet-5-6"
-	}
-
 	// Strip date suffixes like "claude-sonnet-4-6-20250514". Prefer the
 	// longest matching key so "claude-fable-5-2" resolves to itself rather
 	// than to the "claude-fable-5" prefix.
@@ -672,9 +654,8 @@ func parseFileDaily(path string, countMessages bool) (map[string]*SessionAggrega
 		b.CostUSD += costFor(r.Model, r.Input, r.Output, r.CacheRead, r.CacheCreate, r.CacheCreate1h)
 	}
 
-	for date, b := range buckets {
+	for _, b := range buckets {
 		b.CostUSD = math.Round(b.CostUSD*10000) / 10000
-		buckets[date] = b
 	}
 	return buckets, nil
 }

@@ -66,6 +66,9 @@ func TestNormalizeModel(t *testing.T) {
 			if got != tt.want {
 				t.Errorf("normalizeModel(%q) = %q, want %q", tt.input, got, tt.want)
 			}
+			if _, ok := pricingTable.Get(got); !ok {
+				t.Errorf("normalizeModel(%q) = %q, which has no price", tt.input, got)
+			}
 		})
 	}
 }

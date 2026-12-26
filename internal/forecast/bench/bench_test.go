@@ -16,6 +16,17 @@ import (
 const goldenN = 60
 const goldenSeed = 1
 
+// runOverall returns the overall (pooled) metrics per strategy: RunSegmented
+// projected onto the "overall" segment.
+func runOverall(folds []Fold) []Metrics {
+	res := RunSegmented(DefaultStrategies(), folds, Options{})
+	out := make([]Metrics, len(res))
+	for i, r := range res {
+		out[i] = r.overall()
+	}
+	return out
+}
+
 func runRegime(regime, protocol string, trainFrac float64) []Metrics {
 	ds := Synthetic(regime, goldenN, goldenSeed)
 	var folds []Fold
@@ -24,7 +35,7 @@ func runRegime(regime, protocol string, trainFrac float64) []Metrics {
 	} else {
 		folds = LOSO(ds.Sessions)
 	}
-	return Run(DefaultStrategies(), folds, Options{})
+	return runOverall(folds)
 }
 
 func byName(t *testing.T, ms []Metrics, name string) Metrics {
@@ -123,7 +134,7 @@ func TestGoldenRegimesProduceData(t *testing.T) {
 		if len(ds.Sessions) != goldenN {
 			t.Errorf("%s: got %d sessions, want %d", r, len(ds.Sessions), goldenN)
 		}
-		ms := Run(DefaultStrategies(), LOSO(ds.Sessions), Options{})
+		ms := runOverall(LOSO(ds.Sessions))
 		for _, m := range ms {
 			if m.N == 0 {
 				t.Errorf("%s: strategy %s scored 0 points", r, m.Strategy)

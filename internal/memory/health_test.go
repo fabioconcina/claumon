@@ -300,7 +300,7 @@ func TestBuildSuggestions(t *testing.T) {
 		FMType:   "feedback",
 	}
 
-	suggestions := buildSuggestions(f, "short", 10, 0, 10, 0, indexed, idxPaths)
+	suggestions := buildSuggestions(f, "short", 10, 10, indexed, idxPaths)
 
 	// Should suggest: stale, frontmatter, not linked, why section
 	wantKeywords := []string{"Getting stale", "frontmatter", "MEMORY.md", "Why"}

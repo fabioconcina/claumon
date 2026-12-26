@@ -27,9 +27,6 @@ func TestParse(t *testing.T) {
 	if creds.AccessToken != "test-token-123" {
 		t.Errorf("AccessToken = %q, want %q", creds.AccessToken, "test-token-123")
 	}
-	if creds.RefreshToken != "refresh-456" {
-		t.Errorf("RefreshToken = %q, want %q", creds.RefreshToken, "refresh-456")
-	}
 	if creds.SubscriptionType != "pro" {
 		t.Errorf("SubscriptionType = %q, want %q", creds.SubscriptionType, "pro")
 	}

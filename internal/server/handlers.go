@@ -176,9 +176,6 @@ func (h *Handlers) HandleHistory(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	if history == nil {
-		history = []store.DailyAggregate{}
-	}
 	writeJSON(w, history)
 }
 

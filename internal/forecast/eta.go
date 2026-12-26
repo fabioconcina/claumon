@@ -166,8 +166,7 @@ func summarizeETA(now time.Time, s Samples) *ETA {
 	}
 	finite := append([]float64(nil), s.CrossingsH...)
 	sort.Float64s(finite)
-	infCount := s.NTraj - len(finite)
-	medianHours := percentile(finite, 0.5, len(finite)+infCount)
+	medianHours := percentile(finite, 0.5, s.NTraj)
 	medTime := now.Add(time.Duration(medianHours * float64(time.Hour)))
 
 	var lower, upper *time.Time
