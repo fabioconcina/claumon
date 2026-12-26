@@ -9,8 +9,8 @@ import (
 )
 
 type StalenessAlert struct {
-	Type       string `json:"type"`                  // "broken-link", "orphaned-file", "index-mismatch"
-	Severity   string `json:"severity"`              // "error", "warning"
+	Type       string `json:"type"`     // "broken-link", "orphaned-file", "index-mismatch"
+	Severity   string `json:"severity"` // "error", "warning"
 	Project    string `json:"project"`
 	FilePath   string `json:"file_path"`
 	TargetPath string `json:"target_path,omitempty"`
@@ -126,9 +126,9 @@ func checkOrphanedFiles(files []*MemoryFile) []StalenessAlert {
 // checkIndexMismatch detects when a MEMORY.md link count doesn't match actual file count.
 func checkIndexMismatch(files []*MemoryFile) []StalenessAlert {
 	type projInfo struct {
-		indexFile   *MemoryFile
-		indexLinks  int
-		fileCount   int
+		indexFile  *MemoryFile
+		indexLinks int
+		fileCount  int
 	}
 	projects := make(map[string]*projInfo)
 
