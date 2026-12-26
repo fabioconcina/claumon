@@ -1837,7 +1837,7 @@ function openSessionDetail(sessionId) {
         let tokensInfo = '';
         if (m.tokens_in || m.tokens_out || m.cache_read || m.cache_create) {
           const ctx = (m.tokens_in || 0) + (m.cache_read || 0) + (m.cache_create || 0);
-          tokensInfo = `ctx: ${fmtNum(ctx)} out: ${fmtNum(m.tokens_out)}`;
+          tokensInfo = `ctx: ${fmtNum(ctx)} out: ${fmtNum(m.tokens_out || 0)}`;
         }
 
         const toolsHtml = renderToolCalls(m.tool_calls);
