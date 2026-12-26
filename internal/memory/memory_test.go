@@ -363,3 +363,11 @@ func TestPruneTrashRemovesEntriesAfterThirtyDays(t *testing.T) {
 		}
 	}
 }
+
+func TestRewriteLocalLinksEscapesDir(t *testing.T) {
+	got := rewriteLocalLinks(`<a href="note.md">n</a>`, `/tmp/a" onmouseover="x&y`)
+	want := `<a href="vscode://file/tmp/a&#34; onmouseover=&#34;x&amp;y/note.md">n</a>`
+	if filepath.ToSlash(got) != want && filepath.ToSlash(got) != strings.Replace(want, "file/tmp", "file//tmp", 1) {
+		t.Errorf("rewriteLocalLinks() = %s, want %s", got, want)
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	stdhtml "html"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -52,7 +53,8 @@ func rewriteLocalLinks(html, dir string) string {
 		if strings.HasPrefix(href, "http") || strings.HasPrefix(href, "vscode") {
 			return match
 		}
-		abs := filepath.Join(dir, href)
+		// href is already escaped by the renderer; dir is a raw path.
+		abs := filepath.Join(stdhtml.EscapeString(dir), href)
 		return `href="vscode://file/` + abs + `"`
 	})
 }
@@ -60,7 +62,7 @@ func rewriteLocalLinks(html, dir string) string {
 func renderMarkdown(source string) string {
 	var buf bytes.Buffer
 	if err := md.Convert([]byte(source), &buf); err != nil {
-		return "<pre>" + source + "</pre>"
+		return "<pre>" + stdhtml.EscapeString(source) + "</pre>"
 	}
 	return buf.String()
 }
