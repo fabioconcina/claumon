@@ -127,6 +127,29 @@ func TestCacheWritesPricedByLifetime(t *testing.T) {
 	}
 }
 
+// mixedModelSession switches from Opus 5.5 to Haiku 5.5, 1M input tokens each.
+const mixedModelSession = `{"type":"assistant","timestamp":"2026-11-10T10:00:00Z","message":{"id":"msg_1","model":"claude-opus-5-5","role":"assistant","content":"a","usage":{"input_tokens":1000000,"output_tokens":0}}}
+{"type":"assistant","timestamp":"2026-11-10T10:01:00Z","message":{"id":"msg_2","model":"claude-haiku-5-5","role":"assistant","content":"b","usage":{"input_tokens":1000000,"output_tokens":0}}}
+`
+
+func TestSessionCostPricesEachModel(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "mixed.jsonl")
+	if err := os.WriteFile(path, []byte(mixedModelSession), 0644); err != nil {
+		t.Fatal(err)
+	}
+	s, err := ParseSessionFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 1M input at $4 (Opus 5.5) + 1M at $0.10 (Haiku 5.5).
+	if want := 4.10; math.Abs(s.EstimatedCostUSD-want) > 1e-9 {
+		t.Errorf("session cost = %v, want %v", s.EstimatedCostUSD, want)
+	}
+	if s.Model != "claude-haiku-5-5" {
+		t.Errorf("model = %q, want the last model used", s.Model)
+	}
+}
+
 func TestUsageCacheCreate1h(t *testing.T) {
 	split := func(h int) *struct {
 		Ephemeral1hInputTokens int `json:"ephemeral_1h_input_tokens"`

@@ -70,55 +70,55 @@ func TestNormalizeModel(t *testing.T) {
 	}
 }
 
-func TestEstimateCost(t *testing.T) {
+func TestCostFor(t *testing.T) {
 	tests := []struct {
-		name    string
-		summary SessionSummary
-		want    float64
+		name string
+		resp apiResponse
+		want float64
 	}{
 		{
 			name: "opus pricing",
-			summary: SessionSummary{
-				Model:        "claude-opus-4-6",
-				InputTokens:  1_000_000,
-				OutputTokens: 1_000_000,
+			resp: apiResponse{
+				Model:  "claude-opus-4-6",
+				Input:  1_000_000,
+				Output: 1_000_000,
 			},
 			want: 5.0 + 25.0, // $5/M input + $25/M output
 		},
 		{
 			name: "sonnet pricing with cache",
-			summary: SessionSummary{
-				Model:             "claude-sonnet-4-6",
-				InputTokens:       100_000,
-				OutputTokens:      50_000,
-				CacheReadTokens:   200_000,
-				CacheCreateTokens: 10_000,
+			resp: apiResponse{
+				Model:       "claude-sonnet-4-6",
+				Input:       100_000,
+				Output:      50_000,
+				CacheRead:   200_000,
+				CacheCreate: 10_000,
 			},
 			// 0.1M * $3 + 0.05M * $15 + 0.2M * $0.30 + 0.01M * $3.75
 			want: 0.3 + 0.75 + 0.06 + 0.0375,
 		},
 		{
 			name: "1-hour cache writes at the 1-hour rate",
-			summary: SessionSummary{
-				Model:             "claude-opus-5-5",
-				CacheCreateTokens: 1_000_000,
-				cacheCreate1h:     600_000,
+			resp: apiResponse{
+				Model:         "claude-opus-5-5",
+				CacheCreate:   1_000_000,
+				CacheCreate1h: 600_000,
 			},
 			// 0.4M * $5 (5-minute) + 0.6M * $8 (1-hour)
 			want: 2.0 + 4.8,
 		},
 		{
 			name: "zero tokens",
-			summary: SessionSummary{
+			resp: apiResponse{
 				Model: "claude-sonnet-4-6",
 			},
 			want: 0,
 		},
 		{
 			name: "unknown model defaults to sonnet",
-			summary: SessionSummary{
-				Model:       "unknown-model-v99",
-				InputTokens: 1_000_000,
+			resp: apiResponse{
+				Model: "unknown-model-v99",
+				Input: 1_000_000,
 			},
 			want: 2.0, // sonnet 5 input pricing
 		},
@@ -126,9 +126,10 @@ func TestEstimateCost(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := estimateCost(&tt.summary)
+			r := tt.resp
+			got := costFor(r.Model, r.Input, r.Output, r.CacheRead, r.CacheCreate, r.CacheCreate1h)
 			if math.Abs(got-tt.want) > 0.0001 {
-				t.Errorf("estimateCost() = %f, want %f", got, tt.want)
+				t.Errorf("costFor() = %f, want %f", got, tt.want)
 			}
 		})
 	}
@@ -416,4 +417,3 @@ func TestParseSessionDetailToolResultPairing(t *testing.T) {
 		t.Error("call[0].Input should carry the raw input JSON")
 	}
 }
-

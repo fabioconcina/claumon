@@ -47,10 +47,6 @@ type SessionSummary struct {
 	IsStuck         bool      `json:"is_stuck"`
 	PID             int       `json:"pid,omitempty"`
 	IdleMinutes     float64   `json:"idle_minutes,omitempty"`
-
-	// cacheCreate1h is the part of CacheCreateTokens written with the 1-hour
-	// cache lifetime, which is billed at a higher rate.
-	cacheCreate1h int
 }
 
 // SessionMessage represents a single parsed message from a session for the detail view.
@@ -172,20 +168,22 @@ func ParseSessionFile(path string) (*SessionSummary, error) {
 		}
 	}
 
+	// Price each response at its own model: a session can switch models.
+	var cost float64
 	for _, r := range responses.entries {
 		summary.InputTokens += r.Input
 		summary.OutputTokens += r.Output
 		summary.CacheReadTokens += r.CacheRead
 		summary.CacheCreateTokens += r.CacheCreate
-		summary.cacheCreate1h += r.CacheCreate1h
+		cost += costFor(r.Model, r.Input, r.Output, r.CacheRead, r.CacheCreate, r.CacheCreate1h)
 	}
+	summary.EstimatedCostUSD = math.Round(cost*10000) / 10000
 
 	// Fallback title: first user message, stripped of XML tags, truncated
 	if summary.Title == "" && firstUserMsg != "" {
 		summary.Title = truncate(stripXMLTags(firstUserMsg), 80)
 	}
 
-	summary.EstimatedCostUSD = estimateCost(summary)
 	summary.CacheEfficiency = cacheEfficiency(summary)
 	summary.WasteFlags = detectWaste(summary)
 	// Don't fail the whole session on scanner errors (e.g. lines exceeding buffer).
@@ -196,11 +194,6 @@ func ParseSessionFile(path string) (*SessionSummary, error) {
 // SetPricingTable sets the shared pricing table used for cost estimation.
 func SetPricingTable(t *pricing.Table) {
 	pricingTable = t
-}
-
-func estimateCost(s *SessionSummary) float64 {
-	cost := costFor(s.Model, s.InputTokens, s.OutputTokens, s.CacheReadTokens, s.CacheCreateTokens, s.cacheCreate1h)
-	return math.Round(cost*10000) / 10000
 }
 
 // costFor returns the unrounded USD cost for the given token mix under the
