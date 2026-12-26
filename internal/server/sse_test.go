@@ -110,3 +110,25 @@ func TestServeHTTPSendsHeadersBeforeFirstEvent(t *testing.T) {
 		t.Errorf("Content-Type = %q, want text/event-stream", ct)
 	}
 }
+
+// An open event stream must end with the broker, or the HTTP server's graceful
+// shutdown waits for it until its timeout.
+func TestServeHTTPReturnsWhenBrokerStops(t *testing.T) {
+	b := NewBroker()
+	ctx, cancel := context.WithCancel(context.Background())
+	go b.Run(ctx)
+
+	returned := make(chan struct{})
+	go func() {
+		b.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/api/events", nil))
+		close(returned)
+	}()
+	time.Sleep(50 * time.Millisecond) // let the client register
+	cancel()
+
+	select {
+	case <-returned:
+	case <-time.After(2 * time.Second):
+		t.Fatal("ServeHTTP still blocked after the broker stopped")
+	}
+}

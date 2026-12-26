@@ -21,6 +21,7 @@ type SSEBroker struct {
 	broadcast  chan SSEEvent
 	register   chan chan SSEEvent
 	unregister chan chan SSEEvent
+	done       chan struct{} // closed when Run returns
 }
 
 func NewBroker() *SSEBroker {
@@ -29,10 +30,13 @@ func NewBroker() *SSEBroker {
 		broadcast:  make(chan SSEEvent, 64),
 		register:   make(chan chan SSEEvent),
 		unregister: make(chan chan SSEEvent),
+		done:       make(chan struct{}),
 	}
 }
 
+// Run serves clients until ctx is done. Call it once per broker.
 func (b *SSEBroker) Run(ctx context.Context) {
+	defer close(b.done)
 	pingTicker := time.NewTicker(30 * time.Second)
 	defer pingTicker.Stop()
 
@@ -119,10 +123,18 @@ func (b *SSEBroker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Connection", "keep-alive")
 
 	ch := make(chan SSEEvent, 32)
-	b.register <- ch
-
+	select {
+	case b.register <- ch:
+	case <-b.done:
+		return
+	}
+	// Once Run has returned nobody receives, and blocking here would hold up
+	// the HTTP server's shutdown.
 	defer func() {
-		b.unregister <- ch
+		select {
+		case b.unregister <- ch:
+		case <-b.done:
+		}
 	}()
 
 	// Send headers now: EventSource only fires "open" once they arrive, so
